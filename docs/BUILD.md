@@ -54,3 +54,13 @@ Windows 설치파일 생성에 필요한 Inno Setup 7.1.1은 공식 배포본을
 GPU 라이브러리까지 포함하면 단일 EXE 제한을 넘으므로, GPU 전체 설치는 EXE와 데이터 조각을 ZIP 하나로 묶습니다. ZIP을 모두 풀고 내부 Setup.exe를 실행하세요. 기본 CPU 설치 EXE는 하나의 파일입니다.
 
 Git에는 코드·테스트·의존성 잠금·모델 해시·빌드 스크립트만 올립니다. 모델, 환경, 설치본, 녹음, 작업 데이터와 개발 PC의 내부 검증 산출물은 제외합니다.
+
+## GitHub 다운로드 배포
+
+GitHub Release는 파일 하나가 2GiB 미만이어야 하므로, 모델을 포함한 CPU 설치본은 EXE와 BIN 두 개로 나눕니다. 검증된 포터블 CPU 빌드 후 다음 명령으로 같은 내용의 분할 설치본을 만듭니다.
+
+```powershell
+& .tools/InnoSetup/ISCC.exe /DPackageRoot="$PWD/dist/cpu/YOHO" /Odist/github-cpu /FYOHO-0.10.0-Windows-CPU-Setup installer-github.iss
+```
+
+`dist/github-cpu`의 EXE·BIN을 모두 Release에 첨부합니다. 사용자는 세 파일을 같은 폴더에 내려받고 EXE를 실행하면 됩니다. 분할 배포에도 GPU 라이브러리나 별도 모델 다운로드는 필요하지 않습니다.

@@ -13,7 +13,7 @@ OutputDir=dist
 OutputBaseFilename=YOHO-0.10.0-Windows-Setup
 Compression=zip/1
 SolidCompression=no
-#ifdef GPUDistribution
+#if defined(GPUDistribution) || defined(SplitDistribution)
 DiskSpanning=yes
 DiskSliceSize=2000000000
 #else
