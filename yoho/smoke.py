@@ -159,6 +159,8 @@ def run(audio: Path, report: Path):
         correction = exercise(window,audio,report)
         reading = reading_exercise(window)
         multiline = multiline_exercise(window)
+        from .review_check import exercise as review_exercise
+        review=review_exercise(window)
         window.dirty = False
         window.close()
         player = QMediaPlayer()
@@ -195,6 +197,7 @@ def run(audio: Path, report: Path):
                   "correction": correction,
                   "reading_workflow": reading,
                   "multiline_editing": multiline,
+                  "review_controls": review,
                   "expression_cell_edit": True,
                   "device": active_device, "stream_events": stream_events,
                   "model_loads": {str(k): v for k, v in cache_stats().items()},

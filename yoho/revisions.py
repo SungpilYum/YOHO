@@ -1,4 +1,4 @@
-"""Two durable alternatives per editable field; previews never mutate a transcript."""
+"""Two durable alternatives per editable field, restored only by explicit actions."""
 from copy import deepcopy
 
 FIELDS={2:'speaker',3:'text',4:'expression'}

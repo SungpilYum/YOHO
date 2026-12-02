@@ -4,8 +4,9 @@
 - `engine.py`, `moss.py`, `runtime.py`: 고정 모델과 CPU/CUDA 실행. 추론 시 로컬 파일만 읽습니다.
 - `transcription_process.py`, `speaker_process.py`: 무거운 전사·화자 처리를 GUI에서 분리.
 - `resume.py`, `workspace.py`, `workspace_io.py`, `workspace_ui.py`: 구간 진행 상황, 디스크 우선 결과, 자동 저장, 동일 음성 SHA-256 매칭·재개.
-- `revisions.py`, `revision_ui.py`: AI/사용자 수정 대안과 임시 미리보기·복원.
+- `revisions.py`, `revision_ui.py`: AI/사용자 수정 대안과 더블클릭 복원·출처 색상.
 - `domain.py`: 문서·구간 데이터와 상담 축어록/TXT/SRT/CSV 출력.
+- `columns.py`: 얇게 접는 열과 제목 우클릭 복원, 숨긴 열을 건너뛰는 교정 이동.
 - `bootstrap.py`: 개발 환경·모델 준비·검사·실행·빌드 자동화. 온라인 준비 기능은 앱의 오프라인 추론과 구분합니다.
 
 모델 버전은 코드에 고정하고, 실제 파일은 Git에 넣지 않습니다. `models.lock.json`이 준비 파일의 해시 기준입니다. 라이브러리 고지와 모델 라이선스는 빌드 결과에 포함합니다. 원음·축어록을 자동 업로드하지 않습니다.

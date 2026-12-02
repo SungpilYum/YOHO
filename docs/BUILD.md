@@ -60,7 +60,7 @@ Git에는 코드·테스트·의존성 잠금·모델 해시·빌드 스크립�
 GitHub Release는 파일 하나가 2GiB 미만이어야 하므로, 모델을 포함한 CPU 설치본은 EXE와 BIN 두 개로 나눕니다. 검증된 포터블 CPU 빌드 후 다음 명령으로 같은 내용의 분할 설치본을 만듭니다.
 
 ```powershell
-& .tools/InnoSetup/ISCC.exe /DPackageRoot="$PWD/dist/cpu/YOHO" /Odist/github-cpu /FYOHO-0.10.0-Windows-CPU-Setup installer-github.iss
+& .tools/InnoSetup/ISCC.exe /DPackageRoot="$PWD/dist/cpu/YOHO" /Odist/github-cpu /FYOHO-0.10.1-Windows-CPU-Setup installer-github.iss
 ```
 
 `dist/github-cpu`의 EXE·BIN을 모두 Release에 첨부합니다. 사용자는 세 파일을 같은 폴더에 내려받고 EXE를 실행하면 됩니다. 분할 배포에도 GPU 라이브러리나 별도 모델 다운로드는 필요하지 않습니다.

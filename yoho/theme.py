@@ -4,6 +4,11 @@ from PySide6.QtGui import QColor, QPalette, QBrush, QFontMetrics, QPen, QPainter
 from PySide6.QtWidgets import QApplication, QStyledItemDelegate, QStyleOptionViewItem, QStyle
 from . import ui_resources
 from .correction import CorrectionDelegate
+from .revisions import FIELDS,is_edited
+
+
+def revision_color(segment,col):
+    return QColor("#1565c0" if col in FIELDS and is_edited(segment,FIELDS[col]) else "#000000")
 
 SPEAKER_ID_ROLE = Qt.ItemDataRole.UserRole + 1
 SPEAKER_NAME_ROLE = Qt.ItemDataRole.UserRole + 2
@@ -89,38 +94,38 @@ class TranscriptDelegate(CorrectionDelegate):
         super().initStyleOption(option,index)
         option.font.setPixelSize(self.window.transcript_font_size(index.column()))
         option.fontMetrics=QFontMetrics(option.font)
-        if index.column() in (0,1,4):
-            option.palette.setColor(QPalette.ColorRole.Text,QColor('#657267' if index.column()!=4 else '#66766A'))
+        color=revision_color(self.window.doc.segments[index.row()],index.column())
+        option.palette.setColor(QPalette.ColorRole.Text,color)
+        option.palette.setColor(QPalette.ColorRole.HighlightedText,color)
 
     def sizeHint(self, option, index):
+        if self.window.table.columns.is_collapsed(index.column()):return QSize(16,70)
         opt=QStyleOptionViewItem(option)
         self.initStyleOption(opt,index)
-        width=max(40,self.window.table.columnWidth(index.column())-24)
+        width=max(40,self.window.table.columnWidth(index.column())-60)
         height=opt.fontMetrics.boundingRect(QRect(0,0,width,10000),Qt.TextFlag.TextWordWrap,str(index.data() or '')).height()
         return QSize(width+24,max(70,height+26))
 
     def paint(self, painter, option, index):
         opt=QStyleOptionViewItem(option)
         self.initStyleOption(opt,index)
-        preview=getattr(self.window,'revision_preview',None)
-        showing_preview=bool(preview and self.window.doc and preview[:2]==(self.window.doc.segments[index.row()].id,index.column()))
-        if showing_preview:
-            from .revisions import FIELDS
-            opt.text=self.window.doc.segments[index.row()].versions[FIELDS[index.column()]][preview[2]]
-            opt.icon=QIcon()
         selected=bool(opt.state & QStyle.StateFlag.State_Selected)
         opt.state &= ~(QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_HasFocus)
         background=QColor('#EAF4EE' if index.row()==self.window._playing_row else '#FFFFFF')
         if self.window.doc.segments[index.row()].revision_unmatched:background=QColor('#FFF6E5')
         opt.backgroundBrush=QBrush(background)
         rect=QRect(opt.rect)
+        if self.window.table.columns.is_collapsed(index.column()):
+            painter.fillRect(rect,QColor('#F0F2ED'));return
+        segment=self.window.doc.segments[index.row()]
+        has_user=index.column() in FIELDS and segment.versions.get(FIELDS[index.column()],{}).get('user') is not None
+        inset=36 if has_user else 0
+        if has_user:opt.icon=QIcon()
         painter.save()
         painter.fillRect(rect,background)
         if index.column()==2:
             speaker=str(index.data(SPEAKER_ID_ROLE) or '')
-            if showing_preview:speaker=opt.text
             name=str(index.data(SPEAKER_NAME_ROLE) or '')
-            if showing_preview:name=self.window.doc.speaker_names.get(speaker,'')
             opt.text=''
             icon=QIcon(opt.icon)
             opt.icon=QIcon()
@@ -128,23 +133,23 @@ class TranscriptDelegate(CorrectionDelegate):
             color_index=(sum((ord(c)-64) for c in speaker if 'A'<=c<='Z')-1)%len(SPEAKERS)
             bg,fg=SPEAKERS[color_index] if speaker!='미지정' else ('EEF0EA','7A8478')
             width=max(30,opt.fontMetrics.horizontalAdvance(speaker)+18)
-            badge=QRect(rect.left()+10,rect.center().y()-13,width,27)
+            badge=QRect(rect.left()+10+inset,rect.center().y()-13,width,27)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor('#'+bg))
             painter.drawRoundedRect(badge,7,7)
             painter.setFont(opt.font)
-            painter.setPen(QColor('#'+fg))
+            painter.setPen(revision_color(segment,index.column()))
             painter.drawText(badge,Qt.AlignmentFlag.AlignCenter,speaker)
             if name:
                 label=QRect(badge.right()+8,rect.top(),max(0,rect.right()-badge.right()-17-(18 if not icon.isNull() else 0)),rect.height())
-                painter.setPen(QColor('#536358'))
+                painter.setPen(revision_color(segment,index.column()))
                 painter.drawText(label,Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                     opt.fontMetrics.elidedText(name,Qt.TextElideMode.ElideRight,label.width()))
             if not icon.isNull():
                 icon.paint(painter,QRect(rect.right()-18,rect.center().y()-6,12,12))
         else:
-            opt.rect=rect.adjusted(11,9,-11,-9)
+            opt.rect=rect.adjusted(11+inset,9,-11,-9)
             self.window.table.style().drawControl(QStyle.ControlElement.CE_ItemViewItem,opt,painter,self.window.table)
         painter.setPen(QPen(QColor('#EEF0E9'),1))
         painter.drawLine(rect.bottomLeft(),rect.bottomRight())

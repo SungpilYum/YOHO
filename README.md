@@ -10,7 +10,7 @@
 
 ## 설치파일 다운로드 (Windows CPU)
 
-[Windows CPU 설치본 다운로드](https://github.com/SungpilYum/YOHO/releases/tag/v0.10.0)
+[Windows CPU 설치본 다운로드](https://github.com/SungpilYum/YOHO/releases/tag/v0.10.1)
 
 GPU 없는 Windows x64 PC에서도 사용할 수 있습니다. Python·Git·모델을 따로 설치하지 않아도 됩니다. GitHub 파일 크기 제한으로 설치 EXE와 데이터 BIN 두 개를 **모두 같은 폴더에** 받은 뒤 EXE를 실행하세요. 설치 후에는 인터넷 없이 작동합니다. CPU에서는 긴 녹음의 전사에 시간이 걸릴 수 있습니다.
 

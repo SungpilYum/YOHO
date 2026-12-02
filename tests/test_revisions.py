@@ -36,7 +36,7 @@ def test_legacy_edit_never_fabricates_missing_original():
     assert new.text=='과거 교정' and new.versions['text']['ai']=='실제 재인식'
 
 
-def test_gui_preview_restore_and_rerecognition_keep_user(tmp_path):
+def test_gui_explicit_restore_without_hover_and_rerecognition_keep_user(tmp_path):
     app=QApplication.instance() or QApplication([])
     w=MainWindow(preferences=Preferences(),workspace_enabled=False)
     w.doc=Transcript(str(tmp_path/'a.wav'),[Segment(0,2,'AI 원문','A'),Segment(2,3,'다음','B')]);w.set_doc();w.show()
@@ -46,9 +46,13 @@ def test_gui_preview_restore_and_rerecognition_keep_user(tmp_path):
     w.revision_controls.show(0,3)
     ai=w.revision_controls.buttons['ai']
     QApplication.sendEvent(ai,QEvent(QEvent.Type.Enter))
-    assert w.revision_preview==(w.doc.segments[0].id,3,'ai') and w.doc.segments[0].text=='사용자 수정'
+    assert not hasattr(w,'revision_preview') and w.doc.segments[0].text=='사용자 수정'
+    assert ai.toolTip()==''
+    user=w.revision_controls.buttons['user']
+    assert ai.x()==user.x() and ai.y()<user.y()
+    assert ai.x()<w.table.visualItemRect(w.table.item(0,3)).left()+10
     QApplication.sendEvent(ai,QEvent(QEvent.Type.Leave))
-    assert w.revision_preview is None
+    assert w.table.item(0,3).text()=='사용자 수정'
     QTest.mouseDClick(ai,Qt.MouseButton.LeftButton)
     assert w.doc.segments[0].text=='AI 원문' and not w.doc.segments[0].text_edited
     w.apply_partial(incoming)
@@ -89,7 +93,7 @@ def test_retranscription_mapping_keeps_new_user_edits_and_unmatched_rows(tmp_pat
     w.dirty=False;w.close();app.processEvents()
 
 
-def test_speaker_preview_uses_alternative_speakers_name(tmp_path,monkeypatch):
+def test_speaker_restore_uses_active_speakers_name(tmp_path,monkeypatch):
     from PySide6.QtGui import QPainter,QPixmap
     from PySide6.QtWidgets import QStyleOptionViewItem
     from PySide6.QtCore import QRect
@@ -97,7 +101,7 @@ def test_speaker_preview_uses_alternative_speakers_name(tmp_path,monkeypatch):
     w=MainWindow(preferences=Preferences(),workspace_enabled=False)
     w.doc=Transcript(str(tmp_path/'a.wav'),[Segment(0,1,'대화','A')],speaker_names={'A':'상담자','B':'내담자'})
     w.set_doc();w.assign_speaker(0,'B')
-    w.revision_preview=(w.doc.segments[0].id,2,'ai')
+    assert w.restore_revision(w.doc.segments[0].id,2,'ai')
     drawn=[];original=QPainter.drawText
     def draw(painter,*args):
         if isinstance(args[-1],str):drawn.append(args[-1])

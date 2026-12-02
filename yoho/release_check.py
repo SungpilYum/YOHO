@@ -55,7 +55,7 @@ def exercise(audio, report):
     w.revision_controls.show(row,3)
     ai=w.revision_controls.buttons['ai']
     QApplication.sendEvent(ai,QEvent(QEvent.Type.Enter))
-    assert w.revision_preview==(edited_id,3,'ai') and corrected.text=='사용자가 이미 고친 대화'
+    assert not hasattr(w,'revision_preview') and corrected.text=='사용자가 이미 고친 대화'
     def double(button):
         event=QMouseEvent(QEvent.Type.MouseButtonDblClick,QPointF(10,10),QPointF(button.mapToGlobal(QPoint(10,10))),
             Qt.MouseButton.LeftButton,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier)
@@ -76,7 +76,7 @@ def exercise(audio, report):
     assert w.workspace.flush()
     result={'ok':True,'forced_process_exit':True,'gui_survived':True,'user_edit_preserved':True,
         'ai_alternative_preserved':True,'before_windows':before,'after_windows':w.doc.resume_data['completed'],
-        'sequential_rows':seen,'no_duplicate_ids':True,'revision_hover_and_double_click':True,
+        'sequential_rows':seen,'no_duplicate_ids':True,'explicit_revision_double_click':True,
         'ai_base_edit_replaces_user':True}
     w.close();report.write_text(json.dumps(result,indent=2),encoding='utf-8')
 

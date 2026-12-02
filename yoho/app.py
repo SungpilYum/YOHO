@@ -143,7 +143,7 @@ class MainWindow(QMainWindow):
         self.expressions_btn.setEnabled(False)
         self.expressions_btn.hide()
         result_layout.addLayout(result_header)
-        self.correction_legend = QLabel("더블클릭: 듣기·교정   Enter / Shift+Enter: 같은 위치에서 다음 / 이전   Tab: 열 이동   Ctrl+휠: 글자 크기   Ctrl+Enter: 줄바꿈")
+        self.correction_legend = QLabel("더블클릭: 듣기·교정   Enter / Shift+Enter: 같은 위치에서 다음 / 이전   Tab: 열 이동   Ctrl+휠: 글자 크기   Ctrl+Enter: 줄바꿈   열 제목 우클릭: 숨기기·복원   파랑: 사용자 / 검정: AI")
         self.correction_legend.setObjectName("correctionLegend")
         self.correction_legend.setWordWrap(True)
         result_layout.addWidget(self.correction_legend)
@@ -151,12 +151,14 @@ class MainWindow(QMainWindow):
         self.table.setHorizontalHeaderLabels(["시작", "끝", "화자", "대화", "비언어"])
         self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         self.table.setColumnWidth(4, 210)
-        self.table.horizontalHeaderItem(4).setToolTip("음성 단서와 대화 맥락으로 만든 AI 추정입니다. 두 번 클릭해 수정하거나 지울 수 있습니다.")
+        self.table.horizontalHeaderItem(4).setToolTip("")
         for col, width in [(0, 112), (1, 112), (2, 152)]:
             self.table.setColumnWidth(col, width)
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setMinimumSectionSize(70)
         self.table.setShowGrid(False)
+        from .columns import ColumnControls
+        self.table.columns=ColumnControls(self.table)
         self.table.setItemDelegate(TranscriptDelegate(self))
         self._row_resize_timer = QTimer(self)
         self._row_resize_timer.setSingleShot(True)
@@ -169,7 +171,7 @@ class MainWindow(QMainWindow):
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setWordWrap(True)
-        self.table.setToolTip("대화 두 번 클릭: 구간 듣기·교정 · Enter/Shift+Enter: 다음/이전 행 · Tab/Shift+Tab: 화자·대화·비언어 이동 · 이름 변경: 화자 이름 버튼")
+        self.table.setToolTip("")
         self.table.cellChanged.connect(self.edit_cell)
         self.table.cellDoubleClicked.connect(self.double_click)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -388,20 +390,15 @@ class MainWindow(QMainWindow):
                     item.setText(value)
                     changed_rows.add(row)
                 edited = (col == 2 and s.speaker_edited) or (col == 3 and s.text_edited) or (col == 4 and s.expression_source == "edited")
+                item.setForeground(QColor('#1565c0' if edited else '#000000'))
                 if col == 2:
                     item.setData(SPEAKER_ID_ROLE,s.speaker)
                     item.setData(SPEAKER_NAME_ROLE,name or "")
-                    item.setToolTip("사용자 수정 · 이 구간의 화자 지정" if edited else "두 번 클릭해 이 구간의 화자를 선택하세요. 이름 변경은 화자 이름 버튼을 사용하세요.")
+                    item.setToolTip("")
                 from .revisions import FIELDS
                 has_user=col in FIELDS and s.versions.get(FIELDS[col],{}).get('user') is not None
                 item.setIcon(self._edited_icon if edited or has_user else QIcon())
-                if col == 3:
-                    item.setToolTip("사용자 수정 · 프로젝트에 함께 저장됩니다." if edited else "두 번 클릭해 내용을 교정하세요.")
-                    if s.revision_unmatched:item.setToolTip('재전사 결과와 자동 연결하지 못한 이전 사용자 수정입니다. 원음을 확인하세요.')
-                if col == 4:
-                    from .expressions import evidence_summary
-                    source = "사용자 수정" if s.expression_source == "edited" else "AI 추정 · 원음을 듣고 확인하세요"
-                    item.setToolTip(source + "\n" + evidence_summary(s.expression_evidence))
+                item.setToolTip("")
                 if col < 2:
                     item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
         self.table.blockSignals(False)
@@ -491,8 +488,9 @@ class MainWindow(QMainWindow):
             from .revisions import edit
             edit(self.doc.segments[row],'text',self.table.item(row,col).text())
             self.doc.segments[row].text_edited = True
+            self.table.item(row, col).setForeground(QColor("#1565c0"))
             self.table.item(row, col).setIcon(self._edited_icon)
-            self.table.item(row, col).setToolTip("사용자 수정 · 프로젝트에 함께 저장됩니다.")
+            self.table.item(row, col).setToolTip("")
             self._text_edits.add(self.doc.segments[row].id)
             self.dirty = True
             self.workspace.mark(data=True)
@@ -501,8 +499,9 @@ class MainWindow(QMainWindow):
             from .revisions import edit
             edit(segment,'expression',self.table.item(row,col).text())
             segment.expression_source = "edited"
+            self.table.item(row, col).setForeground(QColor("#1565c0"))
             self.table.item(row, col).setIcon(self._edited_icon)
-            self.table.item(row, col).setToolTip("사용자 수정 · 비언어 재분석 시에도 이 내용은 유지됩니다.")
+            self.table.item(row, col).setToolTip("")
             self.dirty = True
             self.workspace.mark(data=True)
 
@@ -546,6 +545,9 @@ class MainWindow(QMainWindow):
         row = self.correction_row(segment_id)
         if row is None or col not in EDIT_COLUMNS:
             return
+        visible=[c for c in EDIT_COLUMNS if not self.table.columns.is_collapsed(c)]
+        if not visible:return
+        if col not in visible:col=min(visible,key=lambda c:abs(c-col))
         delegate = self.table.itemDelegate()
         active = delegate.active_editor
         already_editing = active is not None and not active.finishing and active.segment_id == segment_id and active.column == col
@@ -566,7 +568,10 @@ class MainWindow(QMainWindow):
         if row is None:
             return
         target_row = max(0,min(len(self.doc.segments)-1,row+rows))
-        target_col = max(2,min(4,col+columns))
+        visible=[c for c in EDIT_COLUMNS if not self.table.columns.is_collapsed(c)]
+        if not visible:return
+        current=min(range(len(visible)),key=lambda i:abs(visible[i]-col))
+        target_col=visible[max(0,min(len(visible)-1,current+columns))]
         if anchor_y is None:
             anchor_y = self.table.rowViewportPosition(row)
         self.begin_correction(self.doc.segments[target_row].id,target_col,play=target_row != row,anchor_y=anchor_y)
@@ -598,7 +603,7 @@ class MainWindow(QMainWindow):
         item.setData(SPEAKER_ID_ROLE,speaker)
         item.setData(SPEAKER_NAME_ROLE,name or "")
         item.setIcon(self._edited_icon)
-        item.setToolTip("사용자 수정 · 이 구간의 화자 지정")
+        item.setToolTip("")
         if self.doc.detected_speakers is not None:
             self.doc.detected_speakers = len({s.speaker for s in self.doc.segments if s.speaker != "미지정"})
         self.refresh_count()

@@ -101,6 +101,10 @@ class CorrectionTable(QTableWidget):
         if not self.zoom_wheel(event):
             super().wheelEvent(event)
 
+    def viewportEvent(self,event):
+        if event.type()==QEvent.Type.ToolTip:return True
+        return super().viewportEvent(event)
+
     def keyPressEvent(self, event):
         direction = navigation(event)
         if direction and self.rowCount():
@@ -171,9 +175,16 @@ class CorrectionDelegate(QStyledItemDelegate):
         return editor
 
     def style_text_editor(self, editor, col):
-        editor.setStyleSheet(f'font-size:{self.window.transcript_font_size(col)}px;padding:9px 11px;border:1px solid #247C73;border-radius:3px;background:#FFFFFF;')
+        row=self.window.correction_row(getattr(editor,'segment_id',None))
+        color='#000000'
+        if row is not None:
+            from .theme import revision_color
+            color=revision_color(self.window.doc.segments[row],col).name()
+            if hasattr(editor,'initial_value') and editor.text()!=editor.initial_value:color='#1565c0'
+        editor.setStyleSheet(f'font-size:{self.window.transcript_font_size(col)}px;color:{color};padding:9px 11px;border:1px solid #247C73;border-radius:3px;background:#FFFFFF;')
 
     def text_changed(self, editor):
+        self.style_text_editor(editor,editor.column)
         self.window.workspace.editor_changed(editor)
         self.resize_text_editor(editor)
 
@@ -215,6 +226,7 @@ class CorrectionDelegate(QStyledItemDelegate):
             editor.setText(value)
             editor.selectAll()
         editor.initial_value = value
+        if isinstance(editor,CorrectionTextEdit):self.style_text_editor(editor,index.column())
         self.window.workspace.editor_changed(editor)
 
     def setModelData(self, editor, model, index):
