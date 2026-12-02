@@ -219,6 +219,9 @@ def test_ctrl_s_immediately_saves_current_uncommitted_moment(windows,tmp_path):
     w.begin_correction(w.doc.segments[1].id,3)
     editor=w.table.itemDelegate().active_editor
     editor.setText('Ctrl+S 순간의 입력');editor.setCursorPosition(6)
+    # QAction shortcuts require an active window, even with offscreen QTest keys.
+    w.activateWindow();editor.setFocus()
+    wait(app,lambda:QApplication.activeWindow() is w and editor.hasFocus())
     QTest.keyClick(editor,Qt.Key.Key_S,Qt.KeyboardModifier.ControlModifier)
     wait(app,lambda:w.workspace.save_status.text().startswith('작업 저장됨'))
     path=w.workspace.path
