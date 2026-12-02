@@ -152,6 +152,8 @@ class MainWindow(QMainWindow):
         self.expressions_btn.hide()
         result_layout.addLayout(result_header)
         self.correction_legend = QLabel("더블클릭: 듣기·교정   Enter / Shift+Enter: 같은 위치에서 다음 / 이전   Tab: 열 이동   Ctrl+휠: 글자 크기   Ctrl+Enter: 줄바꿈   열 제목 우클릭: 숨기기·복원   글자색: 설정에서 변경")
+        if sys.platform == 'darwin':
+            self.correction_legend.setText(self.correction_legend.text().replace('Ctrl+', '⌘+'))
         self.correction_legend.setObjectName("correctionLegend")
         self.correction_legend.setWordWrap(True)
         result_layout.addWidget(self.correction_legend)

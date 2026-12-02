@@ -19,6 +19,12 @@ GPU 없는 PC는 CPU용, 지원되는 NVIDIA GPU가 있는 PC는 GPU용을 선�
 - 중단·저장 후 `화자 분석`으로 완료된 음성 범위를 새로 일괄 분석합니다. 대화·비언어·직접 지정한 화자는 보존합니다.
 - GPU용은 CUDA 12.8/PyTorch 2.11 실행 라이브러리를 포함합니다. NVIDIA Turing(7.5) 이상과 호환 드라이버가 필요하며, 지원 GPU가 없으면 CPU로 실행합니다. CPU와 저사양 PC에서는 오래 걸릴 수 있습니다.
 
+## Mac Apple Silicon 다운로드
+
+[Mac M1·M2 등 Apple Silicon용 다운로드](https://github.com/SungpilYum/YOHO/releases/tag/v0.11.0-macos.2)
+
+macOS 14 이상용 CPU 실행 버전입니다. `.dmg`와 `.dmgpart`를 모두 같은 폴더에 받은 뒤 첫 `.dmg`를 열고 YOHO를 Applications로 드래그합니다. Python·모델 별도 설치 없이 오프라인으로 작동합니다. 무료 ad-hoc 서명을 사용하며 Developer ID 서명·공증은 적용하지 않았습니다. [Mac 설치·최초 실행 안내](docs/INSTALL-MACOS.md)를 참고하세요. 실제 M2에서의 최종 사용 확인을 위한 미리보기 배포이며 MPS 가속은 포함하지 않습니다.
+
 ## 소스에서 바로 실행
 
 **Git과 64비트 Python 3.13**을 준비한 뒤 실행하세요.
@@ -41,7 +47,7 @@ py -3.13 bootstrap.py build --installer    # 기본 Windows 설치 EXE 생성
 
 ## 지원과 주의사항
 
-Windows 11 x64와 Python 3.13에서 검증합니다. macOS/Linux 경로는 실험적이며 실기기 검증·Mac GPU 최적화·서명·공증은 아직 수행하지 않았습니다. Mac에서는 `python3.13 bootstrap.py run`을 사용합니다.
+Windows 11 x64 및 GitHub Apple Silicon macOS 환경에서 검사합니다. 실제 M2 기기와 모든 macOS 버전의 동작은 별도 확인이 필요합니다. Mac GPU 최적화·Developer ID 서명·공증은 포함하지 않습니다. Mac 소스 실행에는 arm64 Python으로 `python3.13 bootstrap.py run`을 사용합니다. Linux는 실험적 경로입니다.
 
 자동 전사와 화자 구분에는 오류가 남을 수 있어 원음을 들으며 교정해야 합니다. 비언어 AI 추정은 선택 기능이며 기본 OFF입니다. 작업 파일에는 별도 암호화를 적용하지 않았고, 원본 오디오는 포함하지 않으므로 따로 보관하세요. CPU와 저사양 PC에서는 오래 걸릴 수 있습니다.
 
