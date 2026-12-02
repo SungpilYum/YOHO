@@ -223,8 +223,16 @@ def test_ctrl_s_immediately_saves_current_uncommitted_moment(windows,tmp_path):
     w.activateWindow();editor.setFocus()
     wait(app,lambda:QApplication.activeWindow() is w and editor.hasFocus())
     QTest.keyClick(editor,Qt.Key.Key_S,Qt.KeyboardModifier.ControlModifier)
-    wait(app,lambda:w.workspace.save_status.text().startswith('작업 저장됨'))
     path=w.workspace.path
+    # Layout/scroll events may replace the transient status label. Assert the
+    # durable manual checkpoint instead: autosave never creates this checkpoint.
+    def checkpoint_saved():
+        with sqlite3.connect(path) as db:
+            row=db.execute('SELECT view FROM checkpoints ORDER BY id DESC LIMIT 1').fetchone()
+        if row is None:return False
+        cell=json.loads(row[0]).get('cell',{})
+        return cell.get('draft')=='Ctrl+S 순간의 입력' and cell.get('cursor')==6
+    wait(app,checkpoint_saved)
     doc,view,meta,recovered=w.workspace.store.load(path)
     assert doc.segments[1].text=='둘째 내용' and view['cell']['draft']=='Ctrl+S 순간의 입력'
     assert view['cell']['cursor']==6 and w.table.itemDelegate().active_editor is editor
