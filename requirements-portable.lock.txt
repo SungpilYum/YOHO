@@ -1,4 +1,4 @@
-# Experimental macOS/Linux dependency set; native wheels must be available.
+# macOS Apple Silicon CPU / experimental Linux. Python 3.13; native wheels only.
 altgraph==0.17.5
 annotated-doc==0.0.7
 annotated-types==0.8.0

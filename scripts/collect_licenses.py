@@ -18,7 +18,8 @@ for distribution in metadata.distributions():
 root = Path(__file__).resolve().parents[1]
 shutil.copy2(root / "LICENSE", destination / "YOHO-MIT.txt")
 public='--public' in sys.argv
-shutil.copy2(root / ('docs/INSTALL-v0100.md' if public else 'README.md'), destination.parent / "README.md")
+install_doc = 'docs/INSTALL-MACOS.md' if '--macos' in sys.argv else 'docs/INSTALL-v0100.md'
+shutil.copy2(root / (install_doc if public else 'README.md'), destination.parent / "README.md")
 documentation = destination.parent / "docs"
 documentation.mkdir(exist_ok=True)
 names=["TRANSCRIPT-QUALITY.md", "RESEARCH.md", "VALIDATION.md", "moss-manifest.json",

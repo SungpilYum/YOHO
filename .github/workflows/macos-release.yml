@@ -1,0 +1,60 @@
+name: Mac Apple Silicon distribution
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing Mac release tag pointing to this commit
+        required: true
+        default: v0.11.0-macos.1
+permissions:
+  contents: read
+concurrency:
+  group: macos-release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    env:
+      PYTHONUTF8: '1'
+      PIP_NO_CACHE_DIR: '1'
+      QT_QPA_PLATFORM: offscreen
+      RELEASE_TAG: ${{ inputs.release_tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+          architecture: arm64
+      - name: Check native architecture, release tag and disk
+        shell: bash
+        run: |
+          python -c "import platform; assert platform.machine() == 'arm64'; print(platform.platform())"
+          test "$(git rev-parse "$RELEASE_TAG^{commit}")" = "$(git rev-parse HEAD)"
+          df -h .
+          vm_stat
+      - name: Build complete offline app and disk image
+        run: python bootstrap.py build --installer
+      - name: Verify disk image, frozen offline ASR, editing, playback and crash recovery
+        shell: bash
+        run: |
+          .yoho-env/cpu/bin/python scripts/macos_release.py verify dist/releases-macos/YOHO-0.11.0-macOS-AppleSilicon.dmg
+      - name: Retain small test reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-validation
+          path: build/verification/macos/
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Publish verified Mac preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          cp build/verification/macos/distribution.json dist/releases-macos/VALIDATION-MACOS.json
+          gh release create "$RELEASE_TAG" dist/releases-macos/* --verify-tag --prerelease --latest=false --title "YOHO 0.11.0 · Mac Apple Silicon" --notes-file docs/INSTALL-MACOS.md

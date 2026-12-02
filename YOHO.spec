@@ -9,6 +9,7 @@ for package in ["faster_whisper", "ctranslate2", "onnxruntime", "tokenizers", "s
 from pathlib import Path
 import json
 import os
+import sys
 if os.environ.get("YOHO_BUILD_MODEL_ROOT"):
     import yoho.engine as build_engine
     build_engine.model_root = lambda: Path(os.environ["YOHO_BUILD_MODEL_ROOT"])
@@ -68,10 +69,18 @@ for ep in ([] if os.environ.get('YOHO_CORE_ONLY')=='1' else expression_paths()):
 a = Analysis(["run_yoho.py"], pathex=[], binaries=binaries, datas=datas,
              hiddenimports=hiddenimports, excludes=["PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "tensorflow", "jax", "flax"])
 pyz = PYZ(a.pure)
-exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="YOHO", console=False)
+exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="YOHO", console=False,
+          target_arch="arm64" if sys.platform == "darwin" else None)
 # Code-only hotfixes can reuse an integrity-checked installation with identical
 # dependencies and model manifests. Normal releases always collect all files.
 if os.environ.get("YOHO_CODE_ONLY") != "1":
-    coll = COLLECT(exe, a.binaries, a.datas, name="YOHO")
-    if __import__("sys").platform == "darwin":
-        app = BUNDLE(coll, name="YOHO.app", bundle_identifier="org.yoho.transcript")
+    if sys.platform == "darwin":
+        # Build the bundle directly: a second COLLECT would duplicate all models.
+        from yoho import __version__
+        app = BUNDLE(exe, a.binaries, a.datas, name="YOHO.app",
+                     bundle_identifier="org.yoho.transcript", version=__version__,
+                     info_plist={"LSMinimumSystemVersion": "14.0",
+                                 "NSHighResolutionCapable": True,
+                                 "CFBundleVersion": __version__})
+    else:
+        coll = COLLECT(exe, a.binaries, a.datas, name="YOHO")

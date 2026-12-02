@@ -1,6 +1,6 @@
 # 소스에서 준비·실행·빌드
 
-필수 준비는 **Git과 64비트 Python 3.13**입니다. Python과 패키지를 전역 환경에 덮어쓰지 않습니다. Windows 11 x64에서 검증하며 macOS/Linux는 실기기 미검증입니다. Mac에는 CPU 경로만 있고 MPS 최적화·서명·공증은 포함하지 않습니다.
+필수 준비는 **Git과 64비트 Python 3.13**입니다. Python과 패키지를 전역 환경에 덮어쓰지 않습니다. Windows 11 x64와 Apple Silicon macOS를 대상으로 합니다. Mac에는 CPU 경로와 무료 ad-hoc 서명을 사용하며 MPS 가속·Developer ID 서명·공증은 포함하지 않습니다. Linux는 실험적 경로입니다.
 
 ```powershell
 git clone https://github.com/SungpilYum/YOHO.git
@@ -8,7 +8,7 @@ cd YOHO
 py -3.13 bootstrap.py run
 ```
 
-위 명령은 `.yoho-env/cpu`에 가상환경을 만들고 고정 의존성·핵심 모델을 다운로드한 뒤 SHA-256을 확인하고 앱을 실행합니다. Windows PowerShell에서는 `powershell -ExecutionPolicy Bypass -File .\yoho.ps1 run`도 사용할 수 있습니다. Mac의 실험적 경로는 `python3.13 bootstrap.py run`입니다.
+위 명령은 `.yoho-env/cpu`에 가상환경을 만들고 고정 의존성·핵심 모델을 다운로드한 뒤 SHA-256을 확인하고 앱을 실행합니다. Windows PowerShell에서는 `powershell -ExecutionPolicy Bypass -File .\yoho.ps1 run`도 사용할 수 있습니다. Mac에서는 arm64 Python으로 `python3.13 bootstrap.py run`을 사용합니다.
 
 ## 명령
 
@@ -66,3 +66,18 @@ GitHub Release는 파일 하나가 2GiB 미만이어야 하므로, 모델을 포
 `dist/github-cpu`의 EXE·BIN을 모두 Release에 첨부합니다. 사용자는 세 파일을 같은 폴더에 내려받고 EXE를 실행하면 됩니다. 분할 배포에도 GPU 라이브러리나 별도 모델 다운로드는 필요하지 않습니다.
 
 공개 GPU 릴리스는 `installer-github.iss`에 `/DGPUDistribution`을 추가해 EXE와 2GiB 미만의 BIN 조각으로 배포합니다. ZIP 없이 해당 이름의 EXE·BIN을 모두 같은 폴더에 내려받아 설치할 수 있습니다.
+
+## Mac Apple Silicon 빌드와 배포
+
+macOS 14 이상, Apple Silicon의 네이티브 arm64 Python 3.13을 사용합니다. Windows에서 교차 빌드하지 않습니다.
+
+```bash
+python3.13 bootstrap.py build --installer
+.yoho-env/cpu/bin/python scripts/macos_release.py verify dist/releases-macos/YOHO-0.11.0-macOS-AppleSilicon.dmg
+```
+
+`dist/cpu/YOHO.app`에 모든 핵심 모델을 포함하고, `dist/releases-macos/`에 DMG·필요시 DMGPART 조각·SHA-256·설치 안내를 만듭니다. 각 배포 파일은 2GiB 미만입니다. 앱 번들에 고지 파일을 넣은 후 ad-hoc 재서명하고 엄격한 서명 검사를 합니다. 모델 원본과 임시 COLLECT 폴더를 중복 생성하지 않도록 앱 번들을 직접 구성합니다.
+
+`.github/workflows/macos-release.yml`은 무료 표준 `macos-15` arm64 실행 환경에서 같은 과정을 실행합니다. 먼저 현재 커밋을 가리키는 `v0.11.0-macos.N` 태그를 push하고 Actions에서 해당 태그를 입력해 실행합니다. 회귀 검사, 읽기 전용 배포 이미지 안의 앱에서 실제 오프라인 변환·화자 분석·편집·재생·강제 종료 후 저장 복구를 통과해야 Mac 미리보기 Release를 게시합니다. Windows 최신 Release는 유지합니다. 큰 설치 파일은 Actions artifact에 중복 보관하지 않고 Releases로 보내고 작은 검증 보고서만 7일 보관합니다.
+
+무료 실행 환경의 RAM·디스크 한도 안에서 진행하며 유료 Larger runner를 사용하지 않습니다. 실제 M2에서의 Gatekeeper 최초 실행과 장시간 녹음 성능은 별도로 확인해야 합니다. [Mac 설치 안내](INSTALL-MACOS.md)

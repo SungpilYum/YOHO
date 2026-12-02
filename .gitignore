@@ -8,6 +8,7 @@ docs/*.log
 !/docs/INSTALL-v0100.md
 !/docs/ARCHITECTURE.md
 !/docs/VALIDATION.md
+!/docs/INSTALL-MACOS.md
 __pycache__/
 .pytest_cache/
 *.egg-info/

@@ -1,0 +1,136 @@
+"""Native Apple Silicon packaging and installed-image verification (no paid signing)."""
+from pathlib import Path
+import argparse
+import hashlib
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from yoho import __version__
+
+
+def run(command, **kwargs):
+    print('>', ' '.join(map(str, command)), flush=True)
+    return subprocess.run(list(map(str, command)), check=True, **kwargs)
+
+
+def sha(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def require_mac():
+    if sys.platform != 'darwin' or platform.machine() != 'arm64':
+        raise RuntimeError('Build on native Apple Silicon macOS with arm64 Python.')
+
+
+def verify_models(app):
+    # PyInstaller cross-links Resources/Frameworks inside a .app; resolve only
+    # to files inside this bundle, never to the build machine's model directory.
+    model_root = app / 'Contents/Resources/models'
+    lock = json.loads((ROOT / 'models.lock.json').read_text(encoding='utf-8'))
+    count = 0
+    for key in ('turbo', 'diarization', 'moss'):
+        component = lock['models'][key]
+        directory = model_root / Path(component['directory']).name
+        required = {**component['manifest']['files'], **component.get('extra_files', {})}
+        for name, info in required.items():
+            path = (directory / name).resolve()
+            if not path.is_relative_to(app.resolve()):
+                raise RuntimeError('Model escaped application bundle: ' + name)
+            if not path.is_file() or path.stat().st_size != info['size'] or sha(path) != info['sha256']:
+                raise RuntimeError('Bundled model mismatch: ' + key + '/' + name)
+            count += 1
+    return count
+
+
+def package(app):
+    require_mac()
+    app = app.resolve()
+    run(['codesign', '--verify', '--deep', '--strict', app])
+    count = verify_models(app)
+    stage = app.parent
+    applications = stage / 'Applications'
+    if not applications.exists():
+        applications.symlink_to('/Applications', target_is_directory=True)
+    shutil.copy2(ROOT / 'docs/INSTALL-MACOS.md', stage / 'INSTALL-MACOS.txt')
+    commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+    (stage / 'BUILD-INFO.json').write_text(json.dumps({
+        'version': __version__, 'commit': commit, 'architecture': 'arm64',
+        'minimum_macos': '14.0', 'inference': 'cpu', 'model_files_verified': count,
+        'signing': 'ad-hoc', 'notarized': False,
+    }, indent=2), encoding='utf-8')
+    output = ROOT / 'dist/releases-macos'
+    output.mkdir(parents=True, exist_ok=True)
+    base = 'YOHO-' + __version__ + '-macOS-AppleSilicon'
+    image = output / (base + '.full.dmg')
+    run(['hdiutil', 'create', '-ov', '-format', 'UDZO', '-volname', 'YOHO',
+         '-srcfolder', stage, image])
+    if image.stat().st_size >= 2 * 1024 ** 3:
+        run(['hdiutil', 'segment', '-segmentSize', '1800m', '-o', output / (base + '.dmg'), image])
+        image.unlink()
+    else:
+        image.replace(output / (base + '.dmg'))
+    images = sorted([*output.glob('*.dmg'), *output.glob('*.dmgpart')])
+    if not images or any(p.stat().st_size >= 2 * 1024 ** 3 for p in images):
+        raise RuntimeError('Release assets must each be below 2 GiB.')
+    shutil.copy2(ROOT / 'docs/INSTALL-MACOS.md', output / 'INSTALL-MACOS.txt')
+    (output / 'SHA256SUMS-MACOS.txt').write_text(
+        ''.join(sha(p) + '  ' + p.name + '\n' for p in images), encoding='utf-8')
+    print(json.dumps({p.name: p.stat().st_size for p in images}), flush=True)
+
+
+def verify(image):
+    require_mac()
+    reports = ROOT / 'build/verification/macos'
+    reports.mkdir(parents=True, exist_ok=True)
+    lock = json.loads((ROOT / 'models.lock.json').read_text(encoding='utf-8'))['smoke_sample']
+    sample = ROOT / 'samples' / lock['file']
+    if not sample.is_file() or sha(sample) != lock['sha256']:
+        run([sys.executable, ROOT / 'scripts/prepare_diarization_samples.py'])
+    if sha(sample) != lock['sha256']:
+        raise RuntimeError('Pinned public test audio mismatch')
+    with tempfile.TemporaryDirectory(prefix='yoho-macos-') as folder:
+        mount = Path(folder) / 'volume'
+        mount.mkdir()
+        run(['hdiutil', 'attach', '-readonly', '-nobrowse', '-mountpoint', mount, image.resolve()])
+        try:
+            app = mount / 'YOHO.app'
+            executable = app / 'Contents/MacOS/YOHO'
+            run(['file', executable])
+            run(['codesign', '--verify', '--deep', '--strict', app])
+            model_files = verify_models(app)
+            env = os.environ.copy()
+            env.update(QT_QPA_PLATFORM='offscreen', HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1',
+                       YOHO_DEVICE='cpu', YOHO_SMOKE_ENGINE='moss', YOHO_SMOKE_LANGUAGE='en',
+                       YOHO_SMOKE_SPEAKERS='2', YOHO_SMOKE_EXPRESSIONS='0',
+                       YOHO_SMOKE_EXPECT_DEVICE='cpu', YOHO_SMOKE_EXPECT_GRAPH='0')
+            for mode, filename in (('--smoke-test', 'frozen-smoke.json'),
+                                   ('--workspace-smoke', 'workspace-smoke.json')):
+                report = reports / filename
+                run([executable, mode, sample.resolve(), report], env=env, timeout=900)
+                data = json.loads(report.read_text(encoding='utf-8'))
+                if not data.get('ok'):
+                    raise RuntimeError(filename + ': ' + data.get('traceback', str(data)))
+                print(filename, json.dumps(data, ensure_ascii=False), flush=True)
+            (reports / 'distribution.json').write_text(json.dumps({
+                'ok': True, 'architecture': platform.machine(), 'macos': platform.mac_ver()[0],
+                'bundled_models_verified': model_files, 'read_only_image_launch': True,
+                'ad_hoc_signature_valid': True, 'physical_m2_tested': False,
+            }, indent=2), encoding='utf-8')
+        finally:
+            run(['hdiutil', 'detach', mount])
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('command', choices=['package', 'verify'])
+    parser.add_argument('path', type=Path)
+    args = parser.parse_args()
+    (package if args.command == 'package' else verify)(args.path)

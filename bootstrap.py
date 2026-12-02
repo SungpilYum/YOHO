@@ -151,12 +151,22 @@ def build(python, args):
          '--distpath', stage, ROOT / 'YOHO.spec'], env)
     package = stage / 'YOHO'
     if sys.platform == 'darwin':
-        print('Experimental unsigned macOS .app:', stage / 'YOHO.app', flush=True)
-    run([python, ROOT / 'scripts/collect_licenses.py', package, '--public'])
-    run([python, ROOT / 'scripts/package_integrity.py', 'create', package])
+        package = stage / 'YOHO.app'
+        run([python, ROOT / 'scripts/collect_licenses.py', package / 'Contents/Resources', '--public', '--macos'])
+        # Resource notices are added after PyInstaller signs the bundle. Reseal
+        # with a free ad-hoc signature; no Developer ID or notarization is used.
+        run(['codesign', '--force', '--deep', '--sign', '-', package])
+        run(['codesign', '--verify', '--deep', '--strict', '--verbose=2', package])
+    else:
+        run([python, ROOT / 'scripts/collect_licenses.py', package, '--public'])
+        run([python, ROOT / 'scripts/package_integrity.py', 'create', package])
     if args.installer:
+        if sys.platform == 'darwin':
+            run([python, ROOT / 'scripts/macos_release.py', 'package', package])
+            print('Mac distribution:', ROOT / 'dist/releases-macos', flush=True)
+            return
         if os.name != 'nt':
-            raise RuntimeError('--installer builds Windows installers; use the native .app on macOS (untested).')
+            raise RuntimeError('--installer requires Windows or macOS.')
         compiler = ensure_inno()
         output = ROOT / 'dist' / 'releases'
         output.mkdir(parents=True, exist_ok=True)
@@ -209,7 +219,7 @@ def main():
     parser.add_argument('command', choices=['setup', 'run', 'test', 'verify', 'build'])
     parser.add_argument('--backend', choices=['cpu', 'nvidia'], default='cpu')
     parser.add_argument('--expressions', action='store_true', help='Also download optional nonverbal AI models')
-    parser.add_argument('--installer', action='store_true', help='Build a complete Windows installer')
+    parser.add_argument('--installer', action='store_true', help='Build a Windows installer or macOS disk image')
     parser.add_argument('--smoke', action='store_true', help='Download pinned public audio and test actual offline inference')
     args = parser.parse_args()
     python = ensure_environment(args.backend)
