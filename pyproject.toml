@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "yoho-transcript"
+version = "0.10.0"
+description = "You Only Hear Once — offline transcript editor"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+dependencies = ["PySide6-Essentials>=6.8,<7", "PySide6-Addons>=6.8,<7", "faster-whisper>=1.2.1,<2", "av>=17.1,<18", "platformdirs>=4,<5", "sherpa-onnx==2.0.3", "torch==2.11.0", "transformers==5.20.2"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.3,<10", "pyinstaller>=6", "psutil>=7"]
+
+[project.scripts]
+yoho = "yoho.app:main"
+
+[tool.setuptools.packages.find]
+include = ["yoho*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

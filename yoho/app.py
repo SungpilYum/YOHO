@@ -1,0 +1,962 @@
+import sys
+from pathlib import Path
+from PySide6.QtCore import Qt, QUrl, QTimer, QSignalBlocker
+from PySide6.QtGui import QAction, QKeySequence, QIcon, QPixmap, QPainter, QPen, QColor
+from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
+from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+    QLabel, QPushButton, QFileDialog, QComboBox, QTableWidget, QTableWidgetItem,
+    QHeaderView, QSlider, QProgressBar, QMessageBox, QAbstractItemView, QSpinBox,
+    QFrame, QDialog, QMenu, QInputDialog, QSizePolicy, QBoxLayout, QCheckBox)
+from .domain import Transcript, timestamp
+from .text_format import format_fillers
+from . import __version__
+from .preferences import Preferences
+from .dialogs import SettingsDialog, SpeakerNamesDialog, ExportDialog
+from .worker import Worker
+from . import engine
+from .theme import apply_theme, TranscriptDelegate, SPEAKER_ID_ROLE, SPEAKER_NAME_ROLE
+from .correction import CorrectionTable, EDIT_COLUMNS
+from .workspace_ui import WorkspaceController
+
+AUDIO_EXTENSIONS = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".wma", ".mp4", ".mov", ".m4v"}
+
+
+def supported_file(path):
+    p = Path(path)
+    return p.is_file() and (p.suffix.lower() in AUDIO_EXTENSIONS or p.suffix.lower()=='.yoho' or p.name.lower().endswith(".yoho.json"))
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, preferences=None, workspace_root=None, workspace_enabled=True):
+        super().__init__()
+        apply_theme()
+        self.preferences = preferences if preferences is not None else Preferences.load()
+        from .expressions import ready as expressions_ready
+        if not expressions_ready():self.preferences.expressions=False
+        self.setWindowTitle(f"YOHO {__version__} · You Only Hear Once")
+        self.resize(1080, 760)
+        self.setAcceptDrops(True)
+        self.doc, self.project_path, self.worker = None, None, None
+        self.dirty, self.segment_end = False, None
+        self._text_edits = set()
+        self._refresh_pending = False
+        self._playing_row = -1
+        self._compact_header = False
+        marker = QPixmap(12, 12)
+        marker.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(marker)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor("#A6772E"), 2))
+        painter.drawLine(3, 9, 9, 3)
+        painter.drawLine(5, 10, 10, 5)
+        painter.drawLine(2, 10, 5, 10)
+        painter.end()
+        self._edited_icon = QIcon(marker)
+        self.player = QMediaPlayer(self)
+        self.audio_output = QAudioOutput(self)
+        self.player.setAudioOutput(self.audio_output)
+        self.player.setPlaybackRate(self.preferences.playback_rate)
+        self.player.positionChanged.connect(self.on_position)
+        self.player.durationChanged.connect(self.on_duration)
+        self.player.errorOccurred.connect(lambda *args: self.status.setText(f"재생 오류: {self.player.errorString()}"))
+        self.player.playbackStateChanged.connect(self.play_state)
+        root = QWidget()
+        self.setCentralWidget(root)
+        layout = QVBoxLayout(root)
+        layout.setContentsMargins(32, 26, 32, 24)
+        layout.setSpacing(18)
+        header = QHBoxLayout()
+        brand = QLabel("YOHO <span style='font-size:13px;color:#657267'>You Only Hear Once</span>")
+        brand.setStyleSheet("font-size:30px;font-weight:700")
+        header.addWidget(brand)
+        header.addStretch()
+        self.settings_btn = self.button("설정", self.open_settings, header)
+        layout.addLayout(header)
+        self.drop_zone = QFrame()
+        self.drop_zone.setObjectName("dropZone")
+        drop = QVBoxLayout(self.drop_zone)
+        self.drop_layout = drop
+        drop.setContentsMargins(24, 20, 24, 20)
+        drop.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.drop_zone.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.filename = QLabel("녹음 파일을 여기에 놓으세요")
+        self.filename.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.filename.setWordWrap(True)
+        self.filename.setStyleSheet("font-size:20px;font-weight:600")
+        drop.addWidget(self.filename)
+        self.drop_hint = QLabel("PC 안에서 변환하고, 들으며 다듬으세요.")
+        self.drop_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.drop_hint.setObjectName("muted")
+        drop.addWidget(self.drop_hint)
+        choose = QHBoxLayout()
+        choose.addStretch()
+        self.open_audio = self.button("파일 선택", self.import_audio, choose)
+        choose.addStretch()
+        drop.addLayout(choose)
+        layout.addWidget(self.drop_zone)
+        flow = QHBoxLayout()
+        flow.addWidget(QLabel("화자 수"))
+        self.speaker_mode = QComboBox()
+        self.speaker_mode.addItem("자동 감지", "auto")
+        self.speaker_mode.addItem("인원 지정", "fixed")
+        self.speaker_mode.hide()  # Stable mode values retained for saved work.
+        self.speaker_auto = QCheckBox("자동")
+        self.speaker_auto.setObjectName('speakerAuto')
+        self.speaker_auto.setToolTip('켜면 녹음에서 화자 수를 자동으로 감지합니다.')
+        self.speaker_auto.toggled.connect(lambda auto:self.speaker_mode.setCurrentIndex(self.speaker_mode.findData('auto' if auto else 'fixed')))
+        self.speaker_count = QSpinBox()
+        self.speaker_count.setRange(1, 50)
+        self.speaker_count.setValue(2)
+        self.speaker_count.setSuffix("명")
+        self.speaker_count.setEnabled(True)
+        self.speaker_count.setVisible(True)
+        flow.addWidget(self.speaker_count)
+        flow.addWidget(self.speaker_auto)
+        self.speaker_mode.currentIndexChanged.connect(self.update_speaker_options)
+        self.speaker_mode.setCurrentIndex(self.speaker_mode.findData("fixed"))
+        flow.addStretch()
+        self.cancel_btn = self.button("취소", self.cancel_work, flow)
+        self.cancel_btn.setVisible(False)
+        self.transcribe_btn = self.button("시작", self.start_transcription, flow)
+        self.resume_transcription_btn=self.button('전사 이어서',self.resume_transcription,flow)
+        self.resume_transcription_btn.hide()
+        self.transcribe_btn.setObjectName("primaryButton")
+        self.transcribe_btn.setMinimumWidth(100)
+        self.transcribe_btn.setEnabled(False)
+        self.export_btn = self.button("내보내기", self.export_dialog, flow)
+        self.export_btn.setEnabled(False)
+        layout.addLayout(flow)
+        self.results = QWidget()
+        result_layout = QVBoxLayout(self.results)
+        result_layout.setContentsMargins(0, 0, 0, 0)
+        result_header = QHBoxLayout()
+        title = QLabel("축어록")
+        title.setStyleSheet("font-size:18px;font-weight:600")
+        result_header.addWidget(title)
+        self.count = QLabel("")
+        self.count.setObjectName("metadata")
+        result_header.addWidget(self.count)
+        result_header.addStretch()
+        self.names_btn = self.button("화자 이름", self.rename_speakers, result_header)
+        self.names_btn.setEnabled(False)
+        self.expressions_btn = self.button("비언어 분석", self.analyze_expressions, result_header)
+        self.expressions_btn.setEnabled(False)
+        self.expressions_btn.hide()
+        result_layout.addLayout(result_header)
+        self.correction_legend = QLabel("더블클릭: 듣기·교정   Enter / Shift+Enter: 같은 위치에서 다음 / 이전   Tab: 열 이동   Ctrl+휠: 글자 크기   Ctrl+Enter: 줄바꿈")
+        self.correction_legend.setObjectName("correctionLegend")
+        self.correction_legend.setWordWrap(True)
+        result_layout.addWidget(self.correction_legend)
+        self.table = CorrectionTable(self)
+        self.table.setHorizontalHeaderLabels(["시작", "끝", "화자", "대화", "비언어"])
+        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self.table.setColumnWidth(4, 210)
+        self.table.horizontalHeaderItem(4).setToolTip("음성 단서와 대화 맥락으로 만든 AI 추정입니다. 두 번 클릭해 수정하거나 지울 수 있습니다.")
+        for col, width in [(0, 112), (1, 112), (2, 152)]:
+            self.table.setColumnWidth(col, width)
+        self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setMinimumSectionSize(70)
+        self.table.setShowGrid(False)
+        self.table.setItemDelegate(TranscriptDelegate(self))
+        self._row_resize_timer = QTimer(self)
+        self._row_resize_timer.setSingleShot(True)
+        self._row_resize_timer.timeout.connect(self.resize_transcript_rows)
+        self._zoom_save_timer = QTimer(self)
+        self._zoom_save_timer.setSingleShot(True)
+        self._zoom_save_timer.timeout.connect(self.save_font_preference)
+        self.table.horizontalHeader().sectionResized.connect(
+            lambda col, old, new: self._row_resize_timer.start(80) if col in (3,4) else None)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setWordWrap(True)
+        self.table.setToolTip("대화 두 번 클릭: 구간 듣기·교정 · Enter/Shift+Enter: 다음/이전 행 · Tab/Shift+Tab: 화자·대화·비언어 이동 · 이름 변경: 화자 이름 버튼")
+        self.table.cellChanged.connect(self.edit_cell)
+        self.table.cellDoubleClicked.connect(self.double_click)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self.row_menu)
+        result_layout.addWidget(self.table, 1)
+        self.results.setVisible(False)
+        layout.addWidget(self.results, 1)
+        self.playback = QWidget()
+        self.playback.setObjectName("playbackBar")
+        controls = QHBoxLayout(self.playback)
+        controls.setContentsMargins(12, 10, 12, 10)
+        self.play_btn = self.button("▶ 재생", self.toggle_play, controls)
+        self.clock = QLabel("00:00:00.000")
+        controls.addWidget(self.clock)
+        self.seek = QSlider(Qt.Orientation.Horizontal)
+        self.seek.sliderMoved.connect(self.seek_to)
+        controls.addWidget(self.seek, 1)
+        self.button("선택 구간 듣기", self.play_selected, controls)
+        self.playback.setVisible(False)
+        layout.addWidget(self.playback)
+        self.progress = QProgressBar()
+        self.progress.setValue(0)
+        self.progress.setVisible(False)
+        layout.addWidget(self.progress)
+        self.status = QLabel("녹음은 외부 서버로 전송되지 않습니다.")
+        self.status.setWordWrap(True)
+        self.status.setObjectName("status")
+        layout.addWidget(self.status)
+        for shortcut, handler in [("Ctrl+O", self.import_audio), ("Ctrl+S", self.save_work),
+                                   ("Ctrl+Space", self.toggle_play)]:
+            action = QAction(self)
+            action.setShortcut(QKeySequence(shortcut))
+            action.triggered.connect(handler)
+            self.addAction(action)
+        self.workspace=WorkspaceController(self,layout,workspace_root,workspace_enabled)
+        from .revision_ui import RevisionControls
+        self.revision_controls=RevisionControls(self)
+        self._retranscription_edits={}
+        self._retranscription_map={}
+
+    def button(self, label, handler, layout):
+        button = QPushButton(label)
+        button.clicked.connect(handler)
+        layout.addWidget(button)
+        return button
+
+    def update_speaker_options(self):
+        fixed = self.speaker_mode.currentData() == "fixed"
+        blocker = QSignalBlocker(self.speaker_auto)
+        self.speaker_auto.setChecked(not fixed)
+        self.speaker_count.setVisible(True)
+        self.speaker_count.setEnabled(self.worker is None and fixed)
+
+    def transcript_font_size(self, column):
+        return self.preferences.transcript_font_px - (0 if column == 3 else 3 if column in (0,1) else 2)
+
+    def resize_transcript_rows(self):
+        anchor = self.table.capture_anchor()
+        self.table.resizeRowsToContents()
+        self.table.restore_anchor(anchor)
+
+    def zoom_transcript(self, steps):
+        size = max(12, min(30, self.preferences.transcript_font_px + steps))
+        if size == self.preferences.transcript_font_px:
+            return
+        anchor = self.table.capture_anchor()
+        self.preferences.transcript_font_px = size
+        editor = self.table.itemDelegate().active_editor
+        if editor is not None:
+            from shiboken6 import isValid
+            if isValid(editor):
+                self.table.itemDelegate().style_text_editor(editor,editor.column) if editor.column in (3,4) else editor.setStyleSheet(f'font-size:{self.transcript_font_size(2)}px')
+        self.table.resizeRowsToContents()
+        self.table.restore_anchor(anchor)
+        self.table.viewport().update()
+        self._zoom_save_timer.start(600)
+
+    def save_font_preference(self):
+        try:
+            self.preferences.save()
+        except OSError as exc:
+            self.status.setText(f'글자 크기 설정을 저장하지 못했습니다: {exc}')
+
+    def dragEnterEvent(self, event):
+        urls = event.mimeData().urls()
+        if self.worker is None and len(urls) == 1 and urls[0].isLocalFile() and supported_file(urls[0].toLocalFile()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):
+        urls = event.mimeData().urls()
+        if self.worker is None and len(urls) == 1 and urls[0].isLocalFile() and supported_file(urls[0].toLocalFile()):
+            if self.load_path(Path(urls[0].toLocalFile())):
+                event.acceptProposedAction()
+                return
+        event.ignore()
+
+    def confirm_discard(self):
+        self.table.itemDelegate().commit_active()
+        if self.workspace.path is not None:
+            return self.workspace.flush(checkpoint=True)
+        if not self.dirty:
+            return True
+        choice = QMessageBox.question(self, "수정 내용 저장", "현재 축어록의 수정 내용을 저장할까요?",
+            QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel)
+        if choice == QMessageBox.StandardButton.Save:
+            return self.save_project()
+        return choice == QMessageBox.StandardButton.Discard
+
+    def import_audio(self):
+        path, _ = QFileDialog.getOpenFileName(self, "파일 선택", "", "녹음 (*.wav *.mp3 *.m4a *.flac *.ogg *.aac *.wma *.mp4 *.mov *.m4v);;YOHO 작업 (*.yoho *.yoho.json)")
+        if path:
+            self.load_path(Path(path))
+
+    def load_path(self, path):
+        if self.worker or not supported_file(path):
+            self.status.setText("지원하는 녹음 또는 YOHO 프로젝트 한 개를 선택하세요.")
+            return False
+        if not self.confirm_discard():
+            return False
+        try:
+            if path.suffix.lower()=='.yoho':
+                return self.workspace.open_work_file(path)
+            if path.name.lower().endswith(".yoho.json"):
+                doc = Transcript.load(path)
+                if not Path(doc.audio_path).is_file():
+                    replacement, _ = QFileDialog.getOpenFileName(self, "원본 녹음 위치를 지정하세요")
+                    if not replacement:
+                        return False
+                    doc.audio_path = replacement
+                if self.workspace.enabled:
+                    return self.workspace.open_audio(Path(doc.audio_path),imported=doc,portable_path=path)
+                self.doc, self.project_path = doc, path
+            else:
+                if self.workspace.enabled:
+                    return self.workspace.open_audio(path)
+                self.doc, self.project_path = Transcript(str(path.resolve())), None
+            self.set_doc()
+            self.status.setText("화자 수를 선택하고 시작을 누르세요." if not self.doc.segments else "프로젝트를 불러왔습니다.")
+            return True
+        except Exception as exc:
+            self.show_error(str(exc))
+            return False
+
+    def load_project(self):
+        path, _ = QFileDialog.getOpenFileName(self, "작업 열기", "", "YOHO (*.yoho *.yoho.json)")
+        if path:
+            self.load_path(Path(path))
+
+    def set_doc(self):
+        self._retranscription_edits={};self._retranscription_map={}
+        self.table.itemDelegate().close_active()
+        self._text_edits = {s.id for s in self.doc.segments if s.text_edited}
+        self.player.stop()
+        self.segment_end = None
+        self.player.setSource(QUrl.fromLocalFile(self.doc.audio_path))
+        self.filename.setText(Path(self.doc.audio_path).name)
+        self.filename.setToolTip(self.doc.audio_path)
+        self.drop_hint.setText("다른 파일을 놓으면 녹음을 바꿀 수 있습니다.")
+        self.refresh_table()
+        self.transcribe_btn.setEnabled(self.worker is None)
+        self.export_btn.setEnabled(self.worker is None)
+        self.names_btn.setEnabled(bool(self.doc.segments) and self.worker is None)
+        self.expressions_btn.setEnabled(bool(self.doc.segments) and self.worker is None)
+        self.playback.setVisible(True)
+        if self.doc.speaker_mode in ("auto", "fixed"):
+            self.speaker_mode.setCurrentIndex(0 if self.doc.speaker_mode == "auto" else 1)
+            if self.doc.requested_speakers is not None:
+                self.speaker_count.setValue(self.doc.requested_speakers)
+        self.dirty = False
+
+    def displayed_text(self, segment):
+        return format_fillers(segment.text, self.preferences.filler_parentheses, segment.text_edited)
+
+    def compact_header(self, compact):
+        if compact == self._compact_header:
+            return
+        self._compact_header = compact
+        self.drop_layout.setDirection(QBoxLayout.Direction.LeftToRight if compact else QBoxLayout.Direction.TopToBottom)
+        self.drop_layout.setContentsMargins(18,10,14,10) if compact else self.drop_layout.setContentsMargins(24,20,24,20)
+        self.drop_layout.setStretch(0,1 if compact else 0)
+        self.filename.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft if compact else Qt.AlignmentFlag.AlignCenter)
+        self.filename.setStyleSheet(f"font-size:{14 if compact else 20}px;font-weight:600")
+        self.drop_hint.setVisible(not compact)
+        self.open_audio.setText("파일 바꾸기" if compact else "파일 선택")
+        self.drop_zone.setMaximumHeight(68 if compact else 16777215)
+        self.drop_zone.setProperty("compact",compact)
+        self.drop_zone.style().unpolish(self.drop_zone)
+        self.drop_zone.style().polish(self.drop_zone)
+
+    def refresh_table(self):
+        anchor = self.table.capture_anchor() if self.table.itemDelegate().editing_cell() is not None else None
+        has_results = bool(self.doc.segments)
+        self.results.setVisible(has_results)
+        self.compact_header(has_results)
+        self.table.blockSignals(True)
+        self.table.setRowCount(len(self.doc.segments))
+        editing_cell = self.table.itemDelegate().editing_cell()
+        changed_rows = set()
+        for row, s in enumerate(self.doc.segments):
+            name = self.doc.speaker_names.get(s.speaker)
+            speaker = f"{s.speaker} · {name}" if name else s.speaker
+            for col, value in enumerate([timestamp(s.start), timestamp(s.end), speaker, self.displayed_text(s), s.expression]):
+                item = self.table.item(row, col)
+                if item is not None and (row,col) == editing_cell:
+                    if not self._refresh_pending:
+                        self._refresh_pending = True
+                        QTimer.singleShot(100, self.deferred_refresh)
+                    continue
+                if item is None:
+                    item = QTableWidgetItem(value)
+                    self.table.setItem(row, col, item)
+                    changed_rows.add(row)
+                elif item.text() != value:
+                    item.setText(value)
+                    changed_rows.add(row)
+                edited = (col == 2 and s.speaker_edited) or (col == 3 and s.text_edited) or (col == 4 and s.expression_source == "edited")
+                if col == 2:
+                    item.setData(SPEAKER_ID_ROLE,s.speaker)
+                    item.setData(SPEAKER_NAME_ROLE,name or "")
+                    item.setToolTip("사용자 수정 · 이 구간의 화자 지정" if edited else "두 번 클릭해 이 구간의 화자를 선택하세요. 이름 변경은 화자 이름 버튼을 사용하세요.")
+                from .revisions import FIELDS
+                has_user=col in FIELDS and s.versions.get(FIELDS[col],{}).get('user') is not None
+                item.setIcon(self._edited_icon if edited or has_user else QIcon())
+                if col == 3:
+                    item.setToolTip("사용자 수정 · 프로젝트에 함께 저장됩니다." if edited else "두 번 클릭해 내용을 교정하세요.")
+                    if s.revision_unmatched:item.setToolTip('재전사 결과와 자동 연결하지 못한 이전 사용자 수정입니다. 원음을 확인하세요.')
+                if col == 4:
+                    from .expressions import evidence_summary
+                    source = "사용자 수정" if s.expression_source == "edited" else "AI 추정 · 원음을 듣고 확인하세요"
+                    item.setToolTip(source + "\n" + evidence_summary(s.expression_evidence))
+                if col < 2:
+                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        self.table.blockSignals(False)
+        for row in changed_rows:
+            self.table.resizeRowToContents(row)
+        self.table.restore_anchor(anchor)
+        self.refresh_count()
+
+    def refresh_count(self):
+        self.resume_transcription_btn.setVisible(bool(self.doc.resume_data and not self.doc.resume_data.get('complete')))
+        self.resume_transcription_btn.setEnabled(self.worker is None)
+        detail = f" · 화자 {self.doc.detected_speakers}명" if self.doc.detected_speakers is not None else ""
+        phase = {"transcribing": " · 전사 중", "expressions": " · 비언어 분석 중", "cancelled": " · 중단됨", "error": " · 처리 중 오류"}.get(self.doc.processing_state, "")
+        self.count.setText(f"{len(self.doc.segments)}개 구간{detail}{phase}")
+        if self.doc.resume_data and not self.doc.resume_data.get('complete'):
+            self.count.setText(self.count.text()+f" · {timestamp(self.doc.resume_data.get('until',0))}까지 전사 저장")
+        unmatched=sum(s.revision_unmatched for s in self.doc.segments)
+        if unmatched:self.count.setText(self.count.text()+f' · 이전 수정 {unmatched}개 연결 확인 필요')
+
+    def deferred_refresh(self):
+        self._refresh_pending = False
+        if self.doc:
+            if self.table.itemDelegate().editing_cell() is not None:
+                self._refresh_pending = True
+                QTimer.singleShot(100,self.deferred_refresh)
+                return
+            self.refresh_table()
+
+    def apply_partial(self, incoming):
+        """Merge worker snapshots by immutable ID, preserving GUI edits and playback."""
+        from copy import deepcopy
+        incoming = deepcopy(incoming)
+        current = {s.id: s for s in self.doc.segments} if self.doc else {}
+        from .revisions import merge
+        for segment in incoming.segments:
+            first_match=False
+            ai_id=segment.id
+            segment.id=self._retranscription_map.get(ai_id,ai_id)
+            old = current.get(segment.id)
+            if old is None:
+                candidates=[s for s in self._retranscription_edits.values() if abs(s.start-segment.start)<.15 and abs(s.end-segment.end)<.15]
+                if len(candidates)==1:
+                    old=current.get(candidates[0].id,candidates[0]);segment.id=old.id
+                    first_match=ai_id not in self._retranscription_map
+                    self._retranscription_map[ai_id]=old.id
+            if old is not None:
+                merge(segment,old,prefer_user=first_match or old.revision_unmatched)
+                if old.speaker_edited:
+                    segment.speaker = old.speaker
+                    segment.speaker_edited = True
+                if segment.id in self._text_edits:
+                    changed = old.text != self.displayed_text(segment)
+                    segment.text = old.text
+                    segment.text_edited = True
+                    if changed and old.expression_source != "edited":
+                        segment.expression = ""
+                        segment.expression_evidence = {"text_changed": True}
+                if old.expression_source == "edited":
+                    segment.expression = old.expression
+                    segment.expression_source = "edited"
+                    segment.expression_evidence = old.expression_evidence
+        matched={s.id for s in incoming.segments}
+        for segment_id,old in self._retranscription_edits.items():
+            if segment_id not in matched:
+                retained=deepcopy(current.get(segment_id,old));retained.revision_unmatched=True
+                incoming.segments.append(retained)
+        if self._retranscription_edits:incoming.segments.sort(key=lambda s:s.start)
+        if incoming.resume_data and self._retranscription_map:
+            incoming.resume_data['revision_id_map']={**incoming.resume_data.get('revision_id_map',{}),**self._retranscription_map}
+            raw=incoming.resume_data.get('raw_speakers',{})
+            raw.update({old:raw[new] for new,old in self._retranscription_map.items() if new in raw})
+        if self.doc:
+            incoming.speaker_names.update(self.doc.speaker_names)
+        if incoming.detected_speakers is not None and any(s.speaker_edited for s in incoming.segments):
+            incoming.detected_speakers = len({s.speaker for s in incoming.segments if s.speaker != "미지정"})
+        self.doc = incoming
+        self.dirty = True
+        self.refresh_table()
+        self.export_btn.setEnabled(bool(self.doc.segments))
+        self.workspace.mark(data=True)
+        if incoming.resume_data:self.workspace.save_now()
+
+    def edit_cell(self, row, col):
+        # Icon/tooltip changes also emit cellChanged; they are presentation only.
+        blocker = QSignalBlocker(self.table)
+        if self.doc and col == 3:
+            from .revisions import edit
+            edit(self.doc.segments[row],'text',self.table.item(row,col).text())
+            self.doc.segments[row].text_edited = True
+            self.table.item(row, col).setIcon(self._edited_icon)
+            self.table.item(row, col).setToolTip("사용자 수정 · 프로젝트에 함께 저장됩니다.")
+            self._text_edits.add(self.doc.segments[row].id)
+            self.dirty = True
+            self.workspace.mark(data=True)
+        elif self.doc and col == 4:
+            segment = self.doc.segments[row]
+            from .revisions import edit
+            edit(segment,'expression',self.table.item(row,col).text())
+            segment.expression_source = "edited"
+            self.table.item(row, col).setIcon(self._edited_icon)
+            self.table.item(row, col).setToolTip("사용자 수정 · 비언어 재분석 시에도 이 내용은 유지됩니다.")
+            self.dirty = True
+            self.workspace.mark(data=True)
+
+    def restore_revision(self,segment_id,col,source):
+        from .revisions import FIELDS,apply
+        row=self.correction_row(segment_id)
+        if row is None or col not in FIELDS:return False
+        if not apply(self.doc.segments[row],FIELDS[col],source):return False
+        if col==3:
+            if source=='user':self._text_edits.add(segment_id)
+            else:self._text_edits.discard(segment_id)
+        if col==2 and self.doc.detected_speakers is not None:
+            self.doc.detected_speakers=len({s.speaker for s in self.doc.segments if s.speaker!='미지정'})
+        self.dirty=True;self.refresh_table();self.workspace.mark(data=True);self.workspace.save_now()
+        return True
+
+    def double_click(self, row, col):
+        if col < 2:
+            self.play_segment(row)
+        elif col in EDIT_COLUMNS and self.doc and 0 <= row < len(self.doc.segments):
+            segment_id = self.doc.segments[row].id
+            QTimer.singleShot(0, self, lambda: self.begin_correction(segment_id, col, play=col == 3))
+
+    def correction_row(self, segment_id):
+        if self.doc:
+            return next((i for i,s in enumerate(self.doc.segments) if s.id == segment_id), None)
+        return None
+
+    def correction_speakers(self):
+        from .diarization import speaker_label
+        speakers = dict.fromkeys(s.speaker for s in self.doc.segments)
+        speakers.update(dict.fromkeys(self.doc.speaker_names))
+        if self.speaker_mode.currentData() == "fixed":
+            speakers.update(dict.fromkeys(speaker_label(i) for i in range(self.speaker_count.value())))
+        bookmark=self.workspace.bookmark
+        if bookmark.get('column')==2 and isinstance(bookmark.get('draft'),str) and bookmark['draft']:
+            speakers[bookmark['draft']]=None
+        return list(speakers)
+
+    def begin_correction(self, segment_id, col, play=False, anchor_y=None):
+        row = self.correction_row(segment_id)
+        if row is None or col not in EDIT_COLUMNS:
+            return
+        delegate = self.table.itemDelegate()
+        active = delegate.active_editor
+        already_editing = active is not None and not active.finishing and active.segment_id == segment_id and active.column == col
+        if not already_editing:
+            self.refresh_table()
+            self.table.setCurrentCell(row,col)
+            self.table.scrollToItem(self.table.item(row,col),QAbstractItemView.ScrollHint.EnsureVisible)
+            self.table.editItem(self.table.item(row,col))
+        if anchor_y is not None:
+            # Let Qt finish layout before correcting the editor's scroll position.
+            self.table.doItemsLayout()
+            self.table.restore_anchor((segment_id, max(0, min(anchor_y, self.table.viewport().height()-self.table.rowHeight(row)))))
+        if play:
+            self.play_segment(row)
+
+    def advance_correction(self, segment_id, col, rows, columns, anchor_y=None):
+        row = self.correction_row(segment_id)
+        if row is None:
+            return
+        target_row = max(0,min(len(self.doc.segments)-1,row+rows))
+        target_col = max(2,min(4,col+columns))
+        if anchor_y is None:
+            anchor_y = self.table.rowViewportPosition(row)
+        self.begin_correction(self.doc.segments[target_row].id,target_col,play=target_row != row,anchor_y=anchor_y)
+
+    def commit_correction(self, segment_id, col, value):
+        row = self.correction_row(segment_id)
+        if row is None:
+            return
+        if col == 2:
+            self.assign_speaker(row,value)
+        elif col in (3,4):
+            blocker = QSignalBlocker(self.table)
+            self.table.item(row,col).setText(value)
+            self.edit_cell(row,col)
+            self.table.resizeRowToContents(row)
+
+    def assign_speaker(self, row, speaker):
+        if not self.doc or speaker not in self.correction_speakers():
+            return
+        segment = self.doc.segments[row]
+        if segment.speaker == speaker:
+            return
+        from .revisions import edit
+        edit(segment,'speaker',speaker)
+        name = self.doc.speaker_names.get(speaker)
+        blocker = QSignalBlocker(self.table)
+        item = self.table.item(row,2)
+        item.setText(f"{speaker} · {name}" if name else speaker)
+        item.setData(SPEAKER_ID_ROLE,speaker)
+        item.setData(SPEAKER_NAME_ROLE,name or "")
+        item.setIcon(self._edited_icon)
+        item.setToolTip("사용자 수정 · 이 구간의 화자 지정")
+        if self.doc.detected_speakers is not None:
+            self.doc.detected_speakers = len({s.speaker for s in self.doc.segments if s.speaker != "미지정"})
+        self.refresh_count()
+        self.dirty = True
+        self.workspace.mark(data=True)
+
+    def rename_speakers(self, selected=None):
+        if not self.doc or not self.doc.segments or self.worker:
+            return
+        dialog = SpeakerNamesDialog(self.doc, selected=selected, parent=self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.apply_speaker_names(dialog.values())
+
+    def apply_speaker_names(self, names):
+        for key, name in names.items():
+            self.doc.rename_speaker(key, name)
+        self.dirty = True
+        self.refresh_table()
+        self.workspace.mark(data=True)
+
+    def row_menu(self, position):
+        row = self.table.indexAt(position).row()
+        if row < 0 or self.worker:
+            return
+        menu = QMenu(self)
+        action = menu.addAction("이 구간의 화자 변경…")
+        if menu.exec(self.table.viewport().mapToGlobal(position)) == action:
+            ids = list(dict.fromkeys(s.speaker for s in self.doc.segments))
+            labels = [f"{key} · {self.doc.speaker_name(key)}" for key in ids]
+            chosen, ok = QInputDialog.getItem(self, "화자 변경", "이 구간을 말한 화자", labels, editable=False)
+            if ok:
+                self.assign_speaker(row,ids[labels.index(chosen)])
+                self.refresh_table()
+
+    def open_settings(self):
+        dialog = SettingsDialog(self.preferences, self)
+        result = dialog.exec()
+        if result == 2:
+            self.load_project()
+        elif result == QDialog.DialogCode.Accepted:
+            self.preferences = dialog.value()
+            self.player.setPlaybackRate(self.preferences.playback_rate)
+            if self.doc:
+                self.refresh_table()
+            try:
+                self.preferences.save()
+            except OSError as exc:
+                self.show_error(f"설정을 저장할 수 없습니다: {exc}")
+
+    def save_work(self):
+        if self.workspace.enabled and self.workspace.path is not None:
+            return self.workspace.manual_save()
+        if self.workspace.enabled and self.workspace.pending:
+            self.status.setText('녹음 파일 확인이 끝나면 작업을 저장할 수 있습니다.')
+            return False
+        return self.save_project()
+
+    def save_project(self):
+        if not self.doc:
+            return False
+        self.table.itemDelegate().commit_active()
+        path = self.project_path
+        if not path:
+            name, _ = QFileDialog.getSaveFileName(self, "프로젝트 저장", str(Path(self.doc.audio_path).with_suffix(".yoho.json")), "YOHO (*.yoho.json)")
+            if not name:
+                return False
+            path = Path(name)
+        try:
+            self.doc.save(path)
+            self.project_path, self.dirty = path, False
+            self.status.setText(f"저장했습니다: {path.name}")
+            return True
+        except Exception as exc:
+            self.show_error(str(exc))
+            return False
+
+    def export_dialog(self):
+        if not self.doc:
+            return
+        self.table.itemDelegate().commit_active()
+        dialog = ExportDialog(self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        key = dialog.format.currentData()
+        if key != "project" and not self.doc.segments:
+            self.show_error("먼저 녹음을 변환하세요.")
+            return
+        extension, label = {"txt": (".txt", "텍스트 (*.txt)"), "counseling": (".txt", "상담 축어록 (*.txt)"), "srt": (".srt", "자막 (*.srt)"),
+                            "csv": (".csv", "표 (*.csv)"), "project": (".yoho.json", "YOHO (*.yoho.json)")}[key]
+        name, _ = QFileDialog.getSaveFileName(self, "저장 위치", str(Path(self.doc.audio_path).with_suffix(extension)), label)
+        if not name:
+            return
+        path = Path(name)
+        try:
+            if key == "txt":
+                self.doc.export_txt(path, dialog.timestamps.isChecked(), dialog.speakers.isChecked(), include_metadata=False,
+                                    filler_parentheses=self.preferences.filler_parentheses)
+            elif key == "counseling":
+                self.doc.export_counseling(path, include_timestamps=dialog.timestamps.isChecked(),
+                    merge_consecutive=dialog.merge_consecutive.isChecked(),
+                    number_speakers=dialog.number_speakers.isChecked(),
+                    filler_parentheses=self.preferences.filler_parentheses)
+            elif key == "srt":
+                self.doc.export_srt(path, dialog.speakers.isChecked(), filler_parentheses=self.preferences.filler_parentheses)
+            elif key == "csv":
+                self.doc.export_csv(path, filler_parentheses=self.preferences.filler_parentheses)
+            else:
+                self.doc.save(path)
+                self.project_path, self.dirty = path, False
+            self.status.setText(f"저장했습니다: {path.name}")
+        except Exception as exc:
+            self.show_error(str(exc))
+
+    def start_transcription(self):
+        if not self.doc or self.worker:
+            return
+        if self.workspace.enabled and (self.workspace.pending or (self.workspace.audio is not None and self.workspace.path is None)):
+            self.status.setText('이전 작업을 열거나 새 작업을 먼저 선택해 주세요.')
+            return
+        self.table.itemDelegate().commit_active()
+        from copy import deepcopy
+        previous={s.id:deepcopy(s) for s in self.doc.segments if s.text_edited or s.speaker_edited or s.expression_source=='edited' or any(v.get('user') is not None for v in s.versions.values())}
+        if self.doc.segments:
+            message = "현재 텍스트와 수정 내용을 저장하고 새 전사를 시작할까요?\n기존 작업은 보관되며, 새 작업에 처음부터 변환합니다."
+            if QMessageBox.question(self, "새 전사 시작", message,
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                return
+            if self.workspace.path is None:
+                if not self.save_project():
+                    return
+        if self.doc.segments and self.workspace.path is not None:
+            if not self.workspace.new_work():return
+        count = self.speaker_count.value() if self.speaker_mode.currentData() == "fixed" else None
+        audio, pref = Path(self.doc.audio_path), self.preferences
+        self.doc = Transcript(str(audio), language=pref.language or "auto", processing_state="transcribing")
+        for old in previous.values():
+            retained=deepcopy(old);retained.revision_unmatched=True;self.doc.segments.append(retained)
+        self.set_doc()
+        self._retranscription_edits=previous
+        self._retranscription_map={}
+        self._next_transcription_config=dict(audio=str(audio),key=pref.engine,language=pref.language,num_speakers=count,
+            hotwords=pref.hotwords,expressions=pref.expressions,resume=None)
+        self.workspace.mark(data=True)
+        self.workspace.save_now()
+        self.launch(lambda w: engine.transcribe_session(audio, key=pref.engine, language=pref.language,
+            status=w.status.emit, progress=w.progress.emit, cancel=w.cancel,
+            num_speakers=count, hotwords=pref.hotwords, expressions=pref.expressions,
+            partial=getattr(w, "publish", lambda _: None)), self.transcribed)
+
+    def resume_transcription(self):
+        if self.worker or not self.doc or not self.doc.resume_data:return
+        self.table.itemDelegate().commit_active()
+        if not self.workspace.flush(checkpoint=True):return
+        from copy import deepcopy
+        signature=self.doc.resume_data.get('signature',{})
+        if not signature:return
+        self._retranscription_edits={s.id:deepcopy(s) for s in self.doc.segments if s.revision_unmatched}
+        self._retranscription_map={}
+        config=dict(audio=self.doc.audio_path,key=signature['engine'],language=signature['language'],
+            num_speakers=signature['speakers'],hotwords=signature['hotwords'],expressions=self.preferences.expressions,
+            resume=deepcopy(self.doc))
+        self._next_transcription_config=config
+        self.doc.processing_state='transcribing';self.refresh_count()
+        self.launch(lambda w:engine.transcribe_session(Path(config['audio']),**{k:v for k,v in config.items() if k!='audio'},
+            status=w.status.emit,progress=w.progress.emit,cancel=w.cancel,partial=w.publish),self.transcribed)
+
+    def analyze_expressions(self):
+        if not self.doc or not self.doc.segments or self.worker:
+            return
+        from copy import deepcopy
+        from .expressions import annotate
+        doc = deepcopy(self.doc)
+        self.launch(lambda w: annotate(doc, status=w.status.emit, progress=w.progress.emit,
+                                       cancel=w.cancel, partial=w.publish), self.expressions_analyzed)
+
+    def expressions_analyzed(self, doc):
+        self.apply_partial(doc)
+        self.status.setText("비언어 분석 완료 · AI 추정입니다. 비언어 셀을 두 번 클릭해 수정하세요. 사용자 수정은 유지됩니다.")
+
+    def transcribed(self, doc):
+        self.apply_partial(doc)
+        message = f"완료 · 화자 {doc.detected_speakers}명. 화자 이름을 지정하고 내용을 확인하세요."
+        if doc.requested_speakers is not None and doc.requested_speakers != doc.detected_speakers:
+            message += f" 지정한 {doc.requested_speakers}명과 감지 인원이 다릅니다."
+        if "구간 복구" in doc.model:
+            message += " 일부 구간은 동봉 보조 전사로 복구했습니다. 원음을 확인하세요."
+        if doc.expression_status.startswith("실패"):
+            message += " 비언어 분석은 완료되지 않았습니다: " + doc.expression_status
+        elif doc.expression_status == "완료":
+            message += " 비언어은 AI 추정이며 두 번 클릭해 수정할 수 있습니다."
+        self.status.setText(message if doc.segments else "음성 구간을 찾지 못했습니다.")
+
+    def busy_controls(self):
+        return [self.open_audio, self.transcribe_btn, self.names_btn, self.expressions_btn, self.settings_btn,
+                self.speaker_mode, self.speaker_auto, self.speaker_count,self.resume_transcription_btn]
+
+    def launch(self, action, result_handler):
+        if self.worker:
+            return
+        context={
+            "operation": result_handler.__name__, "engine": self.preferences.engine,
+            "language": self.preferences.language, "expressions": self.preferences.expressions,
+            "filler_parentheses": self.preferences.filler_parentheses,
+            "speaker_mode": self.speaker_mode.currentData(),
+            "speakers": self.speaker_count.value() if self.speaker_mode.currentData() == "fixed" else None}
+        if result_handler.__name__=='transcribed' and self.workspace.path is not None:
+            from .transcription_process import TranscriptionWorker
+            self.worker=TranscriptionWorker(self._next_transcription_config,str(self.workspace.path)+'.progress.json',self)
+        else:self.worker=Worker(action,self,context=context)
+        self.worker.status.connect(self.status.setText)
+        self.worker.progress.connect(self.progress.setValue)
+        self.worker.partial.connect(self.apply_partial)
+        self.worker.result.connect(result_handler)
+        self.worker.error.connect(self.analysis_error)
+        self.worker.finished.connect(self.work_finished)
+        self.progress.setValue(0)
+        self.progress.setVisible(True)
+        self.cancel_btn.setVisible(True)
+        self.cancel_btn.setEnabled(True)
+        for control in self.busy_controls():
+            control.setEnabled(False)
+        self.worker.start()
+        self.workspace.update_controls()
+
+    def cancel_work(self):
+        if self.worker:
+            self.worker.cancel.set()
+            self.status.setText("분석을 안전하게 마친 뒤 취소합니다…")
+            self.cancel_btn.setEnabled(False)
+
+    def work_finished(self):
+        worker, self.worker = self.worker, None
+        if self.doc and worker.cancel.is_set() and self.doc.processing_state != "complete":
+            self.doc.processing_state = "cancelled"
+            self.dirty = True
+            self.refresh_table()
+        worker.deleteLater()
+        for control in self.busy_controls():
+            control.setEnabled(True)
+        self.transcribe_btn.setEnabled(self.doc is not None)
+        self.names_btn.setEnabled(bool(self.doc and self.doc.segments))
+        self.expressions_btn.setEnabled(bool(self.doc and self.doc.segments))
+        self.cancel_btn.setVisible(False)
+        self.progress.setVisible(False)
+        self.update_speaker_options()
+        self.workspace.mark(data=True)
+        self.workspace.save_now(checkpoint=True)
+        self.workspace.update_controls()
+
+    def analysis_error(self, message):
+        if self.doc:
+            self.doc.processing_state = "error"
+            self.refresh_table()
+        self.show_error(message)
+
+    def show_error(self, message):
+        self.status.setText(message)
+        QMessageBox.warning(self, "YOHO", message)
+
+    def toggle_play(self):
+        if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self.player.pause()
+        elif self.doc:
+            self.segment_end = None
+            self.player.play()
+
+    def play_state(self, state):
+        self.play_btn.setText("일시정지" if state == QMediaPlayer.PlaybackState.PlayingState else "▶ 재생")
+        if state == QMediaPlayer.PlaybackState.StoppedState:
+            self._playing_row = -1
+            self.table.viewport().update()
+        else:
+            self.highlight_position(self.player.position())
+
+    def seek_to(self, position):
+        self.segment_end = None
+        self.player.setPosition(position)
+
+    def play_selected(self):
+        self.play_segment(self.table.currentRow())
+
+    def play_segment(self, row):
+        if self.doc and 0 <= row < len(self.doc.segments):
+            s = self.doc.segments[row]
+            self.segment_end = round(s.end * 1000)
+            self._playing_row = row
+            self.table.viewport().update()
+            self.player.setPosition(round(s.start * 1000))
+            self.player.play()
+
+    def on_position(self, position):
+        self.clock.setText(timestamp(position / 1000))
+        if not self.seek.isSliderDown():
+            self.seek.setValue(position)
+        if self.player.playbackState() != QMediaPlayer.PlaybackState.StoppedState:
+            self.highlight_position(position)
+        if self.segment_end is not None and position >= self.segment_end:
+            self.player.pause()
+            self.segment_end = None
+        if hasattr(self,'workspace'):self.workspace.mark()
+
+    def on_duration(self, duration):
+        if hasattr(self,'seek'):self.seek.setMaximum(duration)
+        if hasattr(self,'workspace'):self.workspace.on_duration(duration)
+
+    def highlight_position(self, position):
+        row = -1
+        if self.doc:
+            for index, segment in enumerate(self.doc.segments):
+                if segment.start*1000 <= position < segment.end*1000:
+                    row = index
+                    if index == self._playing_row:
+                        break
+        if row != self._playing_row:
+            self._playing_row = row
+            self.table.viewport().update()
+
+    def closeEvent(self, event):
+        if self.worker:
+            self.status.setText("분석을 완료하거나 취소한 뒤 닫아주세요.")
+            event.ignore()
+        elif self.confirm_discard():
+            if not self.workspace.stop():
+                self.status.setText('파일 확인을 안전하게 끝낸 뒤 다시 닫아주세요.')
+                event.ignore();return
+            if self._zoom_save_timer.isActive():
+                self._zoom_save_timer.stop()
+                self.save_font_preference()
+            self.workspace.close()
+            from .speaker_process import close_speaker_worker
+            close_speaker_worker()
+            self.player.stop()
+            self.player.setSource(QUrl())
+            event.accept()
+        else:
+            event.ignore()
+
+
+def main():
+    if len(sys.argv)==4 and sys.argv[1]=='--release-smoke':
+        from .release_check import run
+        run(Path(sys.argv[2]),Path(sys.argv[3]))
+        return
+    if len(sys.argv)==5 and sys.argv[1]=='--workspace-crash-test':
+        from .workspace_check import crash_child
+        crash_child(Path(sys.argv[2]),Path(sys.argv[3]),Path(sys.argv[4]))
+        return
+    if len(sys.argv)==4 and sys.argv[1]=='--workspace-smoke':
+        from .workspace_check import run
+        run(Path(sys.argv[2]),Path(sys.argv[3]))
+        return
+    if len(sys.argv) == 4 and sys.argv[1] == "--smoke-test":
+        from .smoke import run
+        run(Path(sys.argv[2]), Path(sys.argv[3]))
+        return
+    app = QApplication(sys.argv)
+    app.setApplicationName("YOHO")
+    window = MainWindow()
+    window.show()
+    sys.exit(app.exec())

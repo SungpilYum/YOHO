@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.ps1 text eol=crlf
+yoho/vendor/moss/* -text
+yoho/vendor/moss/SOURCE.txt text eol=lf

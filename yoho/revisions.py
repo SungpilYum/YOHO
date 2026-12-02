@@ -1,0 +1,43 @@
+"""Two durable alternatives per editable field; previews never mutate a transcript."""
+from copy import deepcopy
+
+FIELDS={2:'speaker',3:'text',4:'expression'}
+
+
+def is_edited(segment, field):
+    return segment.expression_source=='edited' if field=='expression' else getattr(segment,field+'_edited')
+
+
+def revision(segment, field):
+    if field not in segment.versions:
+        edited=is_edited(segment,field)
+        segment.versions[field]={'ai':None if edited else getattr(segment,field),
+            'user':getattr(segment,field) if edited else None,'active':'user' if edited else 'ai'}
+    return segment.versions[field]
+
+
+def apply(segment, field, source):
+    state=revision(segment,field)
+    if source not in ('ai','user') or state.get(source) is None:return False
+    setattr(segment,field,state[source]);state['active']=source
+    if field=='expression':segment.expression_source='edited' if source=='user' else 'auto'
+    else:setattr(segment,field+'_edited',source=='user')
+    return True
+
+
+def edit(segment, field, value):
+    state=revision(segment,field);state['user']=value
+    apply(segment,field,'user')
+
+
+def merge(segment, old, prefer_user=False):
+    for field in FIELDS.values():
+        ai=getattr(segment,field)
+        state=deepcopy(revision(old,field))
+        if state['ai']!=ai:
+            if state['ai'] is not None:
+                state['ai_history']=(state.get('ai_history',[])+[state['ai']])[-5:]
+            state['ai']=ai
+        if prefer_user and state['user'] is not None:state['active']='user'
+        segment.versions[field]=state
+        apply(segment,field,state['active'])

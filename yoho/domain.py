@@ -1,0 +1,197 @@
+from dataclasses import dataclass, asdict, field
+from pathlib import Path
+import json
+import math
+import os
+import tempfile
+import csv
+import io
+from uuid import uuid4
+from .text_format import format_fillers
+
+
+def timestamp(seconds: float) -> str:
+    ms = max(0, round(seconds * 1000))
+    s, ms = divmod(ms, 1000)
+    m, s = divmod(s, 60)
+    h, m = divmod(m, 60)
+    return f"{h:02}:{m:02}:{s:02}.{ms:03}"
+
+
+def nonverbal_note(value: str) -> str:
+    value = value.strip()
+    while value.startswith('(') and value.endswith(')'):
+        depth = 0
+        for i, char in enumerate(value):
+            if char == '(':
+                depth += 1
+            elif char == ')':
+                depth -= 1
+            if depth == 0:
+                break
+        if i != len(value) - 1 or depth != 0:
+            break
+        value = value[1:-1].strip()
+    return f'({value})' if value else ''
+
+
+@dataclass
+class Segment:
+    start: float
+    end: float
+    text: str
+    speaker: str = "미지정"
+    expression: str = ""
+    expression_source: str = ""
+    expression_evidence: dict = field(default_factory=dict)
+    id: str = field(default_factory=lambda: uuid4().hex, compare=False)
+    text_edited: bool = False
+    speaker_edited: bool = False
+    versions: dict = field(default_factory=dict)
+    revision_unmatched: bool = False
+
+    def __post_init__(self):
+        if not all(math.isfinite(v) for v in (self.start, self.end)) or not 0 <= self.start <= self.end:
+            raise ValueError("올바르지 않은 구간 시간입니다.")
+        if not isinstance(self.text, str) or not isinstance(self.speaker, str):
+            raise ValueError("텍스트와 화자는 문자열이어야 합니다.")
+        if not isinstance(self.expression, str) or self.expression_source not in ("", "auto", "edited"):
+            raise ValueError("올바르지 않은 표현 주석입니다.")
+        if not isinstance(self.expression_evidence, dict):
+            raise ValueError("표현 단서는 객체여야 합니다.")
+        if type(self.speaker_edited) is not bool:
+            raise ValueError("올바르지 않은 화자 수정 표시입니다.")
+        if not isinstance(self.versions,dict):raise ValueError('올바르지 않은 수정 이력입니다.')
+        for key,state in self.versions.items():
+            if key not in ('text','speaker','expression') or not isinstance(state,dict) or state.get('active') not in ('ai','user'):
+                raise ValueError('올바르지 않은 수정 이력입니다.')
+            if any(state.get(k) is not None and not isinstance(state[k],str) for k in ('ai','user')):
+                raise ValueError('올바르지 않은 수정 내용입니다.')
+
+
+@dataclass
+class Transcript:
+    audio_path: str
+    segments: list[Segment] = field(default_factory=list)
+    model: str = ""
+    language: str = "ko"
+    timestamp_kind: str = "model"
+    speaker_mode: str = "manual"
+    requested_speakers: int | None = None
+    detected_speakers: int | None = None
+    diarization_model: str = ""
+    speaker_names: dict[str, str] = field(default_factory=dict)
+    expression_model: str = ""
+    expression_status: str = ""
+    processing_state: str = "complete"
+    resume_data: dict = field(default_factory=dict)
+
+    def speaker_name(self, speaker: str) -> str:
+        return self.speaker_names.get(speaker, speaker)
+
+    def rename_speaker(self, speaker: str, name: str):
+        if speaker not in {s.speaker for s in self.segments}:
+            raise ValueError("해당 화자가 축어록에 없습니다.")
+        name = name.strip()
+        if "\n" in name or "\r" in name or len(name) > 80:
+            raise ValueError("화자 이름은 줄바꿈 없이 80자 이내로 입력하세요.")
+        if name:
+            self.speaker_names[speaker] = name
+        else:
+            self.speaker_names.pop(speaker, None)
+
+    def save(self, path: Path):
+        data = asdict(self)
+        data["version"] = 5
+        # Relative paths allow moving a project together with its audio.
+        try:
+            data["audio_path"] = os.path.relpath(self.audio_path, path.parent)
+        except ValueError:
+            pass
+        atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2))
+
+    @classmethod
+    def load(cls, path: Path):
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        if data.pop("version", None) not in (1, 2, 3, 4, 5):
+            raise ValueError("지원하지 않는 프로젝트 버전입니다.")
+        data["segments"] = [Segment(**s) for s in data["segments"]]
+        audio = Path(data["audio_path"])
+        data["audio_path"] = str((path.parent / audio).resolve()) if not audio.is_absolute() else str(audio)
+        return cls(**data)
+
+    def export_txt(self, path: Path, include_timestamps=True, include_speakers=True, include_metadata=True, filler_parentheses=False):
+        lines = ["YOHO · You Only Hear Once", f"녹음: {Path(self.audio_path).name}",
+                 f"모델: {self.model}", ""] if include_metadata else []
+        if self.diarization_model and include_metadata:
+            mode = "자동 감지" if self.speaker_mode == "auto" else f"{self.requested_speakers}명 지정"
+            lines.extend([f"화자 구분: {mode} · 감지 {self.detected_speakers}명", ""])
+        if self.timestamp_kind == "vad":
+            lines.extend(["시간은 음성 감지 구간 기준이며 단어별 정렬 시간이 아닙니다.", ""])
+        if include_metadata and self.processing_state != "complete":
+            lines.extend(["진행 중 저장한 축어록입니다. 아직 처리되지 않은 구간이 있을 수 있습니다.", ""])
+        for s in self.segments:
+            label = " ".join(filter(None, [f"[{timestamp(s.start)} – {timestamp(s.end)}]" if include_timestamps else "",
+                                           self.speaker_name(s.speaker) if include_speakers else ""]))
+            note = nonverbal_note(s.expression)
+            expression = f"\n{note}" if note else ""
+            lines.append((label + "\n" if label else "") + format_fillers(s.text, filler_parentheses, s.text_edited) + expression + "\n")
+        atomic_write(path, "\n".join(lines), encoding="utf-8-sig")
+
+    def export_srt(self, path: Path, include_speakers=True, filler_parentheses=False):
+        lines = []
+        for i, s in enumerate(self.segments, 1):
+            text = (f"{self.speaker_name(s.speaker)}: " if include_speakers else "") + format_fillers(s.text, filler_parentheses, s.text_edited)
+            lines.append(f"{i}\n{timestamp(s.start).replace('.', ',')} --> {timestamp(s.end).replace('.', ',')}\n{text}\n")
+        atomic_write(path, "\n".join(lines), encoding="utf-8-sig")
+
+    def export_counseling(self, path: Path, include_timestamps=False, merge_consecutive=True,
+                          number_speakers=True, filler_parentheses=False):
+        """Render turns without changing the editable, timed source segments."""
+        groups = []
+        for segment in self.segments:
+            if merge_consecutive and groups and groups[-1][0].speaker == segment.speaker:
+                groups[-1].append(segment)
+            else:
+                groups.append([segment])
+        counts, lines = {}, []
+        for group in groups:
+            speaker = group[0].speaker
+            counts[speaker] = counts.get(speaker, 0) + 1
+            label = self.speaker_name(speaker)
+            if number_speakers:
+                label += str(counts[speaker])
+            pieces = []
+            for segment in group:
+                text = format_fillers(segment.text, filler_parentheses, segment.text_edited).strip()
+                # Keep each annotation next to its original dialogue, including overlaps.
+                if segment.expression.strip():
+                    text += f" {nonverbal_note(segment.expression)}"
+                if text.strip():
+                    pieces.append(text.strip())
+            time = f"[{timestamp(min(s.start for s in group))} – {timestamp(max(s.end for s in group))}] " if include_timestamps else ""
+            lines.append(f"{time}{label}: {' '.join(pieces)}")
+        atomic_write(path, "\n\n".join(lines) + ("\n" if lines else ""), encoding="utf-8-sig")
+
+    def export_csv(self, path: Path, filler_parentheses=False):
+        stream = io.StringIO(newline="")
+        writer = csv.writer(stream)
+        writer.writerow(["start", "end", "speaker_id", "speaker", "text", "expression", "expression_source", "expression_evidence"])
+        for s in self.segments:
+            writer.writerow([timestamp(s.start), timestamp(s.end), s.speaker, self.speaker_name(s.speaker), format_fillers(s.text, filler_parentheses, s.text_edited),
+                             s.expression, s.expression_source, json.dumps(s.expression_evidence, ensure_ascii=False)])
+        atomic_write(path, stream.getvalue(), encoding="utf-8-sig")
+
+
+def atomic_write(path: Path, text: str, encoding="utf-8"):
+    path = Path(path)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".yoho-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding=encoding, newline="\n") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)

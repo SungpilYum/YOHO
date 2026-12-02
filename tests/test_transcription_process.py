@@ -1,0 +1,50 @@
+import os
+os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
+import time
+from pathlib import Path
+from queue import Queue
+from threading import Event
+from PySide6.QtWidgets import QApplication
+from yoho.transcription_process import TranscriptionWorker,child
+from yoho.domain import Transcript,Segment,atomic_write
+from yoho.workspace import encode_document,decode_document
+
+
+def crash_target(config,events,cancel,checkpoint):
+    doc=Transcript(config['audio'],[Segment(0,2,'강제 종료 전 결과','A')],resume_data={'until':2})
+    atomic_write(Path(checkpoint),encode_document(doc))
+    os._exit(57)
+
+
+def test_actual_child_death_leaves_disk_checkpoint_and_gui_alive(tmp_path):
+    app=QApplication.instance() or QApplication([])
+    path=tmp_path/'progress.json';errors=[]
+    worker=TranscriptionWorker({'audio':'a.wav'},path,target=crash_target)
+    worker.error.connect(errors.append);worker.start()
+    deadline=time.monotonic()+15
+    while worker.isRunning() and time.monotonic()<deadline:app.processEvents();time.sleep(.02)
+    assert worker.wait(1000)
+    app.processEvents()
+    assert errors and '57' in errors[0]
+    assert decode_document(path.read_text(encoding='utf-8')).segments[0].text=='강제 종료 전 결과'
+
+
+def test_memory_retry_is_disk_first_and_changes_batch_then_cpu(tmp_path,monkeypatch):
+    from yoho import engine,runtime
+    monkeypatch.setenv('YOHO_DEVICE','auto');monkeypatch.setenv('YOHO_MOSS_BATCH_SIZE','2')
+    monkeypatch.setattr(runtime,'clear_models',lambda:None)
+    calls=[];path=tmp_path/'p.json';events=Queue()
+    doc=Transcript('a',[Segment(0,1,'AI','A')],resume_data={'until':1})
+    def run(*args,**kwargs):
+        calls.append((os.environ.get('YOHO_MOSS_BATCH_SIZE'),os.environ.get('YOHO_DEVICE'),kwargs.get('resume')))
+        kwargs['partial'](doc)
+        assert path.exists()
+        if len(calls)<3:raise MemoryError('out of memory')
+        return doc
+    monkeypatch.setattr(engine,'transcribe_session',run)
+    child({'audio':'a','key':'moss','language':'ko','num_speakers':2,'hotwords':'','expressions':False},events,Event(),str(path))
+    assert calls[0][:2]==('2','auto') and calls[1][:2]==('1','auto') and calls[2][:2]==('1','cpu')
+    assert calls[1][2].resume_data['until']==1
+    kinds=[]
+    while not events.empty():kinds.append(events.get()[0])
+    assert 'result' in kinds and 'error' not in kinds

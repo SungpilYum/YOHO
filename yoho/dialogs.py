@@ -1,0 +1,137 @@
+from PySide6.QtWidgets import (QDialog, QVBoxLayout, QFormLayout, QComboBox, QLabel,
+    QPlainTextEdit, QDialogButtonBox, QLineEdit, QCheckBox, QPushButton, QScrollArea, QWidget)
+from .preferences import Preferences
+
+
+class SettingsDialog(QDialog):
+    def __init__(self, preferences, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("설정")
+        self.transcript_font_px = preferences.transcript_font_px
+        self.resize(520, 440)
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        self.engine = QComboBox()
+        self.engine.addItem("통합 · MOSS (음성·화자 함께 분석)", "moss")
+        self.engine.addItem("빠르게 · Whisper turbo", "turbo")
+        self.engine.setCurrentIndex(self.engine.findData(preferences.engine))
+        form.addRow("분석 방식", self.engine)
+        self.language = QComboBox()
+        for label, code in [("한국어", "ko"), ("영어", "en"), ("자동", "")]:
+            self.language.addItem(label, code)
+        self.language.setCurrentIndex(self.language.findData(preferences.language))
+        form.addRow("녹음 언어", self.language)
+        self.rate = QComboBox()
+        for rate in [.5, .75, 1., 1.25, 1.5, 2.]:
+            self.rate.addItem(f"{rate:g}배", rate)
+        self.rate.setCurrentIndex(self.rate.findData(preferences.playback_rate))
+        form.addRow("재생 속도", self.rate)
+        layout.addLayout(form)
+        self.expressions = QCheckBox("음성·대화 맥락으로 비언어 추정 (추가 시간 필요)")
+        self.expressions.setChecked(preferences.expressions)
+        from .expressions import ready
+        if not ready():
+            self.expressions.setChecked(False)
+            self.expressions.setEnabled(False)
+            self.expressions.setText('AI 비언어 추정 · 확장팩 필요 (수동 편집은 사용 가능)')
+        layout.addWidget(self.expressions)
+        self.filler_parentheses = QCheckBox("추임새를 괄호로 표시 (아), (음)")
+        self.filler_parentheses.setChecked(preferences.filler_parentheses)
+        layout.addWidget(self.filler_parentheses)
+        layout.addWidget(QLabel("고유명사·전문 용어 (선택)"))
+        self.hotwords = QPlainTextEdit(preferences.hotwords)
+        self.hotwords.setPlaceholderText("예: 인지행동치료, 상담센터 이름\n음성에 실제로 나온 용어의 인식을 돕습니다.")
+        self.hotwords.setMaximumHeight(100)
+        layout.addWidget(self.hotwords)
+        note = QLabel("통합 모드는 더 많은 메모리와 시간이 필요합니다. 두 방식 모두 PC 안에서 실행합니다. 인식 결과와 화자 구분은 원음을 들으며 확인하세요.")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        self.open_project_btn = QPushButton("저장한 작업 열기…")
+        self.open_project_btn.clicked.connect(lambda: self.done(2))
+        layout.addWidget(self.open_project_btn)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def value(self):
+        return Preferences(engine=self.engine.currentData(), language=self.language.currentData(),
+            hotwords=self.hotwords.toPlainText().strip()[:2000], playback_rate=self.rate.currentData(),
+            expressions=self.expressions.isChecked(), filler_parentheses=self.filler_parentheses.isChecked(),
+            transcript_font_px=self.transcript_font_px)
+
+
+class SpeakerNamesDialog(QDialog):
+    def __init__(self, doc, selected=None, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("화자 이름")
+        self.resize(420, 360)
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("이름을 바꾸면 같은 화자의 모든 발화에 적용합니다."))
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        body = QWidget()
+        form = QFormLayout(body)
+        self.edits = {}
+        for speaker in dict.fromkeys(s.speaker for s in doc.segments):
+            edit = QLineEdit(doc.speaker_names.get(speaker, ""))
+            edit.setPlaceholderText("이름 또는 역할 (예: 상담자)")
+            edit.setMaxLength(80)
+            form.addRow(speaker, edit)
+            self.edits[speaker] = edit
+        scroll.setWidget(body)
+        layout.addWidget(scroll)
+        if selected in self.edits:
+            self.edits[selected].setFocus()
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def values(self):
+        return {key: edit.text().strip() for key, edit in self.edits.items()}
+
+
+class ExportDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("내보내기")
+        self.resize(460, 340)
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        self.format = QComboBox()
+        for label, key in [("텍스트 · TXT", "txt"), ("상담 축어록 · TXT", "counseling"), ("자막 · SRT", "srt"),
+                           ("표 · CSV", "csv"), ("프로젝트 사본 · JSON", "project")]:
+            self.format.addItem(label, key)
+        self.format.setCurrentIndex(self.format.findData('counseling'))
+        form.addRow("저장 형식", self.format)
+        layout.addLayout(form)
+        self.timestamps = QCheckBox("시간 표시 포함")
+        self.timestamps.setChecked(False)
+        self.speakers = QCheckBox("화자 이름 포함")
+        self.speakers.setChecked(True)
+        layout.addWidget(self.timestamps)
+        layout.addWidget(self.speakers)
+        self.merge_consecutive = QCheckBox("같은 화자의 연속 대화를 하나로 합치기")
+        self.merge_consecutive.setChecked(True)
+        self.number_speakers = QCheckBox("화자별 번호 붙이기 (김1, 박1, 김2…)")
+        self.number_speakers.setChecked(True)
+        layout.addWidget(self.merge_consecutive)
+        layout.addWidget(self.number_speakers)
+        self.note = QLabel("작업은 앱 안에 자동 저장됩니다. 이 내보내기는 별도 사본입니다. 프로젝트 사본을 옮길 때는 원본 녹음도 함께 보관하세요.")
+        self.note.setWordWrap(True)
+        layout.addWidget(self.note)
+        self.format.currentIndexChanged.connect(self.update_options)
+        self.update_options()
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def update_options(self):
+        key = self.format.currentData()
+        self.timestamps.setEnabled(key in ("txt", "counseling"))
+        self.speakers.setEnabled(key in ("txt", "srt"))
+        self.speakers.setVisible(key != "counseling")
+        self.merge_consecutive.setVisible(key == "counseling")
+        self.number_speakers.setVisible(key == "counseling")

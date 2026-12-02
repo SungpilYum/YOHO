@@ -1,0 +1,3 @@
+OpenMOSS-Team/MOSS-Transcribe-Diarize
+Pinned revision: 10304d926740cf5a5cee05a268086e3265197910
+Apache-2.0. Original three model modules are unmodified.
