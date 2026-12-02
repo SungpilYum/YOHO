@@ -25,8 +25,13 @@ def load_audio(path):
 def device_spec():
     import torch
     # Explicit CPU mode is useful for regression checks and unsupported machines.
-    if os.environ.get("YOHO_DEVICE", "auto") != "cpu" and torch.cuda.is_available():
-        return "cuda", torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    if os.environ.get("YOHO_DEVICE", "auto") != "cpu":
+        try:
+            # Bundled PyTorch cu128 binaries target Turing (7.5) and newer.
+            if torch.cuda.is_available() and torch.cuda.get_device_capability()>=(7,5):
+                return "cuda", torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+        except (RuntimeError,AssertionError):
+            pass
     return "cpu", torch.float32
 
 

@@ -176,12 +176,14 @@ class CorrectionDelegate(QStyledItemDelegate):
 
     def style_text_editor(self, editor, col):
         row=self.window.correction_row(getattr(editor,'segment_id',None))
-        color='#000000'
+        color=getattr(self.window.preferences,self.window.preferences.theme+'_ai')
         if row is not None:
             from .theme import revision_color
-            color=revision_color(self.window.doc.segments[row],col).name()
-            if hasattr(editor,'initial_value') and editor.text()!=editor.initial_value:color='#1565c0'
-        editor.setStyleSheet(f'font-size:{self.window.transcript_font_size(col)}px;color:{color};padding:9px 11px;border:1px solid #247C73;border-radius:3px;background:#FFFFFF;')
+            color=revision_color(self.window.doc.segments[row],col,self.window.preferences).name()
+            if hasattr(editor,'initial_value') and editor.text()!=editor.initial_value:color=getattr(self.window.preferences,self.window.preferences.theme+'_user')
+        from .theme import theme_color
+        background=theme_color(self.window.preferences,'base')
+        editor.setStyleSheet(f'font-size:{self.window.transcript_font_size(col)}px;color:{color};padding:9px 11px;border:1px solid #247C73;border-radius:3px;background:{background};')
 
     def text_changed(self, editor):
         self.style_text_editor(editor,editor.column)

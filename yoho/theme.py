@@ -7,29 +7,59 @@ from .correction import CorrectionDelegate
 from .revisions import FIELDS,is_edited
 
 
-def revision_color(segment,col):
-    return QColor("#1565c0" if col in FIELDS and is_edited(segment,FIELDS[col]) else "#000000")
+def dark(preferences=None):
+    return bool(preferences and preferences.theme=='dark')
+
+
+def theme_color(preferences,key):
+    light={'base':'#FFFFFF','window':'#F7F5F0','playing':'#EAF4EE','unmatched':'#FFF6E5','collapsed':'#F0F2ED','line':'#EEF0E9','badge':'#E4F0E9'}
+    night={'base':'#20262E','window':'#171C23','playing':'#223E3A','unmatched':'#4B3B26','collapsed':'#29323D','line':'#35414E','badge':'#344653'}
+    return (night if dark(preferences) else light)[key]
+
+
+def revision_color(segment,col,preferences=None):
+    edited=col in FIELDS and is_edited(segment,FIELDS[col])
+    if preferences:
+        return QColor(getattr(preferences,preferences.theme+('_user' if edited else '_ai')))
+    return QColor('#1565c0' if edited else '#000000')
 
 SPEAKER_ID_ROLE = Qt.ItemDataRole.UserRole + 1
 SPEAKER_NAME_ROLE = Qt.ItemDataRole.UserRole + 2
 SPEAKERS = [('E4F0E9','35684E'),('E8EEF7','42628D'),('EFE9F5','77598D'),('F6EBE3','996646')]
 
 
-def apply_theme():
-    app = QApplication.instance()
-    if app.property('yohoPaperTheme'):
-        return
-    app.setStyle('Fusion')
-    palette = QPalette()
-    for role, color in [(QPalette.ColorRole.Window,'#F7F5F0'),(QPalette.ColorRole.WindowText,'#2D3832'),
-        (QPalette.ColorRole.Base,'#FFFFFF'),(QPalette.ColorRole.AlternateBase,'#FAFAF7'),
-        (QPalette.ColorRole.Text,'#2D3832'),(QPalette.ColorRole.Button,'#FFFFFF'),
-        (QPalette.ColorRole.ButtonText,'#37473E'),(QPalette.ColorRole.Highlight,'#DDEEE6'),
-        (QPalette.ColorRole.HighlightedText,'#244E40'),(QPalette.ColorRole.PlaceholderText,'#838B82')]:
-        palette.setColor(role,QColor(color))
+def apply_theme(preferences=None):
+    app=QApplication.instance();app.setStyle('Fusion')
+    night=dark(preferences)
+    palette=QPalette()
+    for role,color in [(QPalette.ColorRole.Window,theme_color(preferences,'window')),
+        (QPalette.ColorRole.Base,theme_color(preferences,'base')),
+        (QPalette.ColorRole.AlternateBase,theme_color(preferences,'collapsed')),
+        (QPalette.ColorRole.WindowText,'#e6edf3' if night else '#2D3832'),
+        (QPalette.ColorRole.Text,'#e6edf3' if night else '#2D3832'),
+        (QPalette.ColorRole.Button,theme_color(preferences,'base')),
+        (QPalette.ColorRole.ButtonText,'#e6edf3' if night else '#37473E'),
+        (QPalette.ColorRole.Highlight,'#355B70' if night else '#DDEEE6'),
+        (QPalette.ColorRole.HighlightedText,'#FFFFFF' if night else '#244E40'),
+        (QPalette.ColorRole.PlaceholderText,'#ADB9C7' if night else '#838B82')]:palette.setColor(role,QColor(color))
     app.setPalette(palette)
-    app.setStyleSheet(STYLESHEET)
-    app.setProperty('yohoPaperTheme',True)
+    css=STYLESHEET
+    if night:
+        import re
+        colors={'#FFFFFF':'#20262E','#F7F5F0':'#171C23','#2D3832':'#e6edf3',
+            '#37473E':'#e6edf3','#657267':'#ADB9C7','#657468':'#ADB9C7',
+            '#D6DCD1':'#495663','#DEE2D7':'#495663','#E0E3D9':'#495663',
+            '#F0F2EB':'#29323D','#5E6D61':'#C0CDDA','#FDFDF9':'#20262E',
+            '#FAFAF5':'#20262E','#FAFAF7':'#20262E','#F0F5EF':'#304638',
+            '#E7F1E9':'#355B70','#244E40':'#FFFFFF','#DDEEE6':'#355B70',
+            '#F0F0E9':'#242B34','#9A9F95':'#83919E','#E1E4DA':'#3C4651',
+            '#DEE8E0':'#2C4140','#82978A':'#A2B8AF','#E4E9DF':'#34414F',
+            '#F6F6F0':'#171C23','#C7D1C5':'#526171','#E2EEE5':'#344C44',
+            '#9AB7A6':'#739C8B','#A8BCAE':'#637C72','#9EBEA8':'#637C72'}
+        css=re.sub(r'#[0-9A-Fa-f]{6}',lambda m:colors.get(m[0],m[0]),css)
+        # Primary labels stay light after the general white-surface replacement.
+        css+=' QPushButton#primaryButton {color:#FFFFFF;} QToolButton {background:#29323D;color:#e6edf3;border:1px solid #637C72;border-radius:3px;}'
+    app.setStyleSheet(css);app.setProperty('yohoPaperTheme',True)
 
 
 STYLESHEET = """
@@ -69,7 +99,7 @@ STYLESHEET = """
     QTableWidget::item {border:0;}
     QTableWidget QLineEdit {border:1px solid #247C73;border-radius:3px;background:#FFFFFF;}
     QHeaderView::section {background:#F0F2EB;color:#5E6D61;font-size:12px;padding:10px 8px;border:0;border-bottom:1px solid #DEE2D7;}
-    QProgressBar {border:0;background:#E4E9DF;border-radius:4px;min-height:7px;max-height:7px;}
+    QProgressBar {border:0;background:#E4E9DF;border-radius:4px;min-height:12px;}
     QProgressBar::chunk {background:#40998A;border-radius:4px;}
     QSlider::groove:horizontal {height:5px;background:#DFE5DA;border-radius:2px;}
     QSlider::sub-page:horizontal {background:#6BA895;border-radius:2px;}
@@ -94,7 +124,7 @@ class TranscriptDelegate(CorrectionDelegate):
         super().initStyleOption(option,index)
         option.font.setPixelSize(self.window.transcript_font_size(index.column()))
         option.fontMetrics=QFontMetrics(option.font)
-        color=revision_color(self.window.doc.segments[index.row()],index.column())
+        color=revision_color(self.window.doc.segments[index.row()],index.column(),self.window.preferences)
         option.palette.setColor(QPalette.ColorRole.Text,color)
         option.palette.setColor(QPalette.ColorRole.HighlightedText,color)
 
@@ -111,12 +141,12 @@ class TranscriptDelegate(CorrectionDelegate):
         self.initStyleOption(opt,index)
         selected=bool(opt.state & QStyle.StateFlag.State_Selected)
         opt.state &= ~(QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_HasFocus)
-        background=QColor('#EAF4EE' if index.row()==self.window._playing_row else '#FFFFFF')
-        if self.window.doc.segments[index.row()].revision_unmatched:background=QColor('#FFF6E5')
+        background=QColor(theme_color(self.window.preferences,'playing' if index.row()==self.window._playing_row else 'base'))
+        if self.window.doc.segments[index.row()].revision_unmatched:background=QColor(theme_color(self.window.preferences,'unmatched'))
         opt.backgroundBrush=QBrush(background)
         rect=QRect(opt.rect)
         if self.window.table.columns.is_collapsed(index.column()):
-            painter.fillRect(rect,QColor('#F0F2ED'));return
+            painter.fillRect(rect,QColor(theme_color(self.window.preferences,'collapsed')));return
         segment=self.window.doc.segments[index.row()]
         has_user=index.column() in FIELDS and segment.versions.get(FIELDS[index.column()],{}).get('user') is not None
         inset=36 if has_user else 0
@@ -136,14 +166,14 @@ class TranscriptDelegate(CorrectionDelegate):
             badge=QRect(rect.left()+10+inset,rect.center().y()-13,width,27)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor('#'+bg))
+            painter.setBrush(QColor(theme_color(self.window.preferences,'badge') if dark(self.window.preferences) else '#'+bg))
             painter.drawRoundedRect(badge,7,7)
             painter.setFont(opt.font)
-            painter.setPen(revision_color(segment,index.column()))
+            painter.setPen(revision_color(segment,index.column(),self.window.preferences))
             painter.drawText(badge,Qt.AlignmentFlag.AlignCenter,speaker)
             if name:
                 label=QRect(badge.right()+8,rect.top(),max(0,rect.right()-badge.right()-17-(18 if not icon.isNull() else 0)),rect.height())
-                painter.setPen(revision_color(segment,index.column()))
+                painter.setPen(revision_color(segment,index.column(),self.window.preferences))
                 painter.drawText(label,Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                     opt.fontMetrics.elidedText(name,Qt.TextElideMode.ElideRight,label.width()))
             if not icon.isNull():
@@ -151,7 +181,7 @@ class TranscriptDelegate(CorrectionDelegate):
         else:
             opt.rect=rect.adjusted(11+inset,9,-11,-9)
             self.window.table.style().drawControl(QStyle.ControlElement.CE_ItemViewItem,opt,painter,self.window.table)
-        painter.setPen(QPen(QColor('#EEF0E9'),1))
+        painter.setPen(QPen(QColor(theme_color(self.window.preferences,'line')),1))
         painter.drawLine(rect.bottomLeft(),rect.bottomRight())
         if selected:
             painter.setPen(QPen(QColor('#78A693'),1))

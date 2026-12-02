@@ -161,6 +161,8 @@ def run(audio: Path, report: Path):
         multiline = multiline_exercise(window)
         from .review_check import exercise as review_exercise
         review=review_exercise(window)
+        from .job_check import exercise as job_exercise
+        jobs=job_exercise(window,report)
         window.dirty = False
         window.close()
         player = QMediaPlayer()
@@ -198,6 +200,7 @@ def run(audio: Path, report: Path):
                   "reading_workflow": reading,
                   "multiline_editing": multiline,
                   "review_controls": review,
+                  "job_controls": jobs,
                   "expression_cell_edit": True,
                   "device": active_device, "stream_events": stream_events,
                   "model_loads": {str(k): v for k, v in cache_stats().items()},

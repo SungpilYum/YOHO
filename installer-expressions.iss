@@ -4,7 +4,7 @@
 [Setup]
 AppId={{38F8A117-4854-4FB9-857A-7478B1E114CC}
 AppName=YOHO Nonverbal AI Add-on
-AppVersion=0.10.1
+AppVersion=0.11.0
 AppPublisher=YOHO
 DefaultDirName={localappdata}\Programs\YOHO
 PrivilegesRequired=lowest
@@ -12,7 +12,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 OutputDir=dist
-OutputBaseFilename=YOHO-0.10.1-Nonverbal-AI-Addon
+OutputBaseFilename=YOHO-0.11.0-Nonverbal-AI-Addon
 Compression=zip/1
 SolidCompression=yes
 DiskSpanning=no

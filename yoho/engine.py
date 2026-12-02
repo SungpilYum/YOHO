@@ -120,6 +120,8 @@ def transcribe(audio: Path, key="turbo", language="ko", status=lambda _: None,
         processing_state="transcribing")
     from .resume import signature,prepare
     result=prepare(result,signature(audio,key,language,num_speakers,hotwords),resume)
+    result.resume_data['duration']=len(samples)/16000
+    partial(result)
     status("음성을 텍스트로 변환 중…")
     for s in segments:
         check_cancel(cancel)

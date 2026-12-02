@@ -1,5 +1,6 @@
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QFormLayout, QComboBox, QLabel,
-    QPlainTextEdit, QDialogButtonBox, QLineEdit, QCheckBox, QPushButton, QScrollArea, QWidget)
+    QPlainTextEdit, QDialogButtonBox, QLineEdit, QCheckBox, QPushButton, QScrollArea, QWidget, QColorDialog)
+from PySide6.QtGui import QColor
 from .preferences import Preferences
 
 
@@ -10,6 +11,11 @@ class SettingsDialog(QDialog):
         self.transcript_font_px = preferences.transcript_font_px
         self.resize(520, 440)
         layout = QVBoxLayout(self)
+        outer=layout
+        scroll=QScrollArea();scroll.setWidgetResizable(True)
+        body=QWidget();layout=QVBoxLayout(body);scroll.setWidget(body);outer.addWidget(scroll)
+        self.colors={name:getattr(preferences,name) for name in ('light_ai','light_user','dark_ai','dark_user')}
+        self.color_buttons={}
         form = QFormLayout()
         self.engine = QComboBox()
         self.engine.addItem("통합 · MOSS (음성·화자 함께 분석)", "moss")
@@ -26,6 +32,14 @@ class SettingsDialog(QDialog):
             self.rate.addItem(f"{rate:g}배", rate)
         self.rate.setCurrentIndex(self.rate.findData(preferences.playback_rate))
         form.addRow("재생 속도", self.rate)
+        self.theme=QComboBox();self.theme.addItem('라이트','light');self.theme.addItem('다크','dark')
+        self.theme.setCurrentIndex(self.theme.findData(preferences.theme));form.addRow('화면 모드',self.theme)
+        for name,label in [('light_ai','라이트 · AI 원문'),('light_user','라이트 · 사용자 수정'),('dark_ai','다크 · AI 원문'),('dark_user','다크 · 사용자 수정')]:
+            button=QPushButton();self.color_buttons[name]=button
+            button.clicked.connect(lambda checked=False,key=name:self.choose_color(key))
+            form.addRow(label,button)
+        reset=QPushButton('글자색 기본값 복원');reset.clicked.connect(self.reset_colors);form.addRow(reset)
+        self.refresh_colors()
         layout.addLayout(form)
         self.expressions = QCheckBox("음성·대화 맥락으로 비언어 추정 (추가 시간 필요)")
         self.expressions.setChecked(preferences.expressions)
@@ -52,13 +66,27 @@ class SettingsDialog(QDialog):
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        outer.addWidget(buttons)
+
+    def refresh_colors(self):
+        for name,button in self.color_buttons.items():
+            background='#20262e' if name.startswith('dark') else '#ffffff'
+            button.setText('글자색 선택 · '+self.colors[name])
+            button.setStyleSheet(f'background:{background};color:{self.colors[name]};')
+
+    def choose_color(self,name):
+        color=QColorDialog.getColor(QColor(self.colors[name]),self,'글자색 선택')
+        if color.isValid():self.colors[name]=color.name();self.refresh_colors()
+
+    def reset_colors(self):
+        defaults=Preferences()
+        self.colors={name:getattr(defaults,name) for name in self.colors};self.refresh_colors()
 
     def value(self):
         return Preferences(engine=self.engine.currentData(), language=self.language.currentData(),
             hotwords=self.hotwords.toPlainText().strip()[:2000], playback_rate=self.rate.currentData(),
             expressions=self.expressions.isChecked(), filler_parentheses=self.filler_parentheses.isChecked(),
-            transcript_font_px=self.transcript_font_px)
+            transcript_font_px=self.transcript_font_px,theme=self.theme.currentData(),**self.colors)
 
 
 class SpeakerNamesDialog(QDialog):

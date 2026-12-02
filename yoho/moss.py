@@ -145,6 +145,7 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
         detected_speakers=0, diarization_model=f"MOSS joint SATS@{MODEL_REVISION}", processing_state="transcribing")
     from .resume import signature,prepare
     doc=prepare(doc,signature(audio,'moss',language,num_speakers,hotwords),resume)
+    doc.resume_data['duration']=duration
     if not speech:
         doc.processing_state = "complete"
         doc.resume_data['complete']=True
@@ -153,14 +154,13 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
     # Longer recordings use global acoustic labels to keep identity consistent across windows.
     global_turns = None
     speaker_future = None
-    if doc.resume_data.get('turns'):
+    if doc.resume_data.get('turns') and doc.resume_data.get('turns_complete_audio',True):
         from .diarization import Turn
         global_turns=[Turn(**t) for t in doc.resume_data['turns']]
     elif duration > 30:
         status("긴 녹음의 화자 연결을 분석하는 중…")
         speaker_future = executor.submit(samples, num_speakers)
-    model, tokenizer, processor = cached_model(("moss", str(p), device), load_model)
-    groups = [[(s,doc.resume_data.get('raw_speakers',{}).get(s.id,s.speaker)) for s in doc.segments]] if doc.segments else []
+    groups=[]
     linked_count = 0
     def link_groups():
         nonlocal linked_count
@@ -170,7 +170,12 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
     windows = [list(span) for span in analysis_windows(duration, speech)]
     if resume and doc.resume_data.get('windows')!=windows:
         raise ValueError('전사 구간 계획이 달라 새 작업이 필요합니다.')
+    raw_labels=doc.resume_data.get('raw_speakers',{})
+    groups.extend([[(s,raw_labels.get(s.id,s.speaker)) for s in doc.segments if a<=s.start<b] for a,b in windows])
     doc.resume_data['windows']=windows
+    doc.resume_data['silent_windows']=[i for i,(start,end) in enumerate(windows) if not any(t['start']<end*16000 and t['end']>start*16000 for t in speech)]
+    partial(doc)
+    model, tokenizer, processor = cached_model(("moss", str(p), device), load_model)
     prompt = transcription_prompt(language, num_speakers, hotwords)
     class Stop(StoppingCriteria):
         def __call__(self, input_ids, scores, **kwargs):
@@ -207,7 +212,7 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
         if not batch:
             continue
         label = {'ko': '한국어', 'en': '영어'}.get(language, '언어 자동')
-        status(f"전사 중 · {batch[0][0]+1}/{len(windows)} 구간 · {label} · {'GPU' if device == 'cuda' else 'CPU'}…")
+        status(f"음성 변환 중 · {batch[0][0]+1}/{len(windows)} 구간 · {label} · {'GPU' if device == 'cuda' else 'CPU'}…")
         chunks = [samples[round(start*16000):round(end*16000)] for _, (start, end) in batch]
         generated_rows = None
         if decoder is not None:
@@ -265,6 +270,7 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
             if global_turns is not None:
                 from dataclasses import asdict
                 doc.resume_data['turns']=[asdict(t) for t in global_turns]
+                doc.resume_data['turns_complete_audio']=True
             partial(doc)
             progress(10 + round((i+1)/len(windows)*89))
     doc.segments.sort(key=lambda s: s.start)
@@ -274,6 +280,7 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
         link_groups()
         from dataclasses import asdict
         doc.resume_data['turns']=[asdict(t) for t in global_turns]
+        doc.resume_data['turns_complete_audio']=True
         partial(doc)
     elif global_turns is None:
         relabel(doc.segments)

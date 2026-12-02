@@ -3,7 +3,7 @@
 #endif
 [Setup]
 AppName=YOHO NVIDIA Acceleration
-AppVersion=0.10.1
+AppVersion=0.11.0
 AppPublisher=YOHO
 DefaultDirName={localappdata}\Programs\YOHO
 PrivilegesRequired=lowest
@@ -11,7 +11,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 OutputDir=dist
-OutputBaseFilename=YOHO-0.10.1-NVIDIA-Addon
+OutputBaseFilename=YOHO-0.11.0-NVIDIA-Addon
 Compression=zip/1
 SolidCompression=no
 DiskSpanning=no
@@ -32,9 +32,9 @@ begin
   Result := '';
   if not FileExists(ExpandConstant('{app}\YOHO.exe')) or
      not LoadStringFromFile(ExpandConstant('{app}\release-integrity.json'), Manifest) then
-    Result := 'Install YOHO 0.10.1 core first, then select the same installation folder.'
-  else if (Pos('"version": "0.10.1"', Manifest) = 0) or
+    Result := 'Install YOHO 0.11.0 core first, then select the same installation folder.'
+  else if (Pos('"version": "0.11.0"', Manifest) = 0) or
           ((Pos('"variant": "core-cpu"', Manifest) = 0) and
            (Pos('"variant": "core-nvidia-cpu"', Manifest) = 0)) then
-    Result := 'This acceleration package requires the YOHO 0.10.1 CPU core installation.';
+    Result := 'This acceleration package requires the YOHO 0.11.0 CPU core installation.';
 end;
