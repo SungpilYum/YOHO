@@ -104,9 +104,10 @@ def run(audio: Path, report: Path):
         assert not window.preferences.expressions and not window.preferences.filler_parentheses
         from .dialogs import SettingsDialog
         settings = SettingsDialog(window.preferences)
-        assert not settings.expressions.isChecked() and not settings.filler_parentheses.isChecked()
-        settings.expressions.setChecked(True)
-        assert settings.value().expressions
+        assert not settings.value().expressions and not settings.filler_parentheses.isChecked()
+        assert settings.memory_policy.currentData() == 'stable'
+        settings.memory_policy.setCurrentIndex(settings.memory_policy.findData('maximum'))
+        assert settings.value().memory_policy == 'maximum'
         settings.close()
         mime = QMimeData()
         mime.setUrls([QUrl.fromLocalFile(str(audio.resolve()))])
@@ -176,7 +177,7 @@ def run(audio: Path, report: Path):
         else:
             active_model_path, active_revision = model_path, MODEL_REVISION
         result = {"ok": True, "segments": len(doc.segments), "network": "blocked",
-                  "model": doc.model, "output_failure_injected": bool(injected),
+                  "model": doc.model,
                   "requested_speakers": requested, "detected_speakers": doc.detected_speakers,
                   "speaker_labels": labels,
                   "engine": key, "drag_and_drop": True, "speaker_rename": True,
