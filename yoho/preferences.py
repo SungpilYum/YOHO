@@ -13,7 +13,6 @@ def default_engine():
 @dataclass
 class Preferences:
     engine: str = field(default_factory=default_engine)
-    memory_policy: str = 'stable'
     language: str = "ko"
     hotwords: str = ""
     playback_rate: float = 1.0
@@ -26,6 +25,7 @@ class Preferences:
     light_user: str = '#1565c0'
     dark_ai: str = '#e6edf3'
     dark_user: str = '#7db7ff'
+    memory_policy: str = 'stable'
 
     @staticmethod
     def path():

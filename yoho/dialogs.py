@@ -10,6 +10,7 @@ class SettingsDialog(QDialog):
         self.setWindowTitle("설정")
         self.transcript_font_px = preferences.transcript_font_px
         self.layout_density = preferences.layout_density
+        self.expression_preference = preferences.expressions
         self.resize(520, 440)
         layout = QVBoxLayout(self)
         outer=layout
@@ -94,7 +95,7 @@ class SettingsDialog(QDialog):
     def value(self):
         return Preferences(engine=self.engine.currentData(), memory_policy=self.memory_policy.currentData(), language=self.language.currentData(),
             hotwords=self.hotwords.toPlainText().strip()[:2000], playback_rate=self.rate.currentData(),
-            expressions=False, filler_parentheses=self.filler_parentheses.isChecked(),
+            expressions=self.expression_preference, filler_parentheses=self.filler_parentheses.isChecked(),
             transcript_font_px=self.transcript_font_px, layout_density=self.layout_density,
             theme=self.theme.currentData(), **self.colors)
 
