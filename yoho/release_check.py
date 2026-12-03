@@ -24,7 +24,8 @@ def exercise(audio, report):
     w.workspace.audio=audio.resolve();w.workspace.identity=fingerprint(audio)
     w.workspace.create_work(w.doc);w.set_doc();w.show()
     path=Path(str(w.workspace.path)+'.progress.json')
-    base=dict(audio=str(audio.resolve()),key='moss',language='en',num_speakers=2,hotwords='',expressions=False)
+    key = os.environ.get('YOHO_RELEASE_SMOKE_ENGINE', 'moss')
+    base=dict(audio=str(audio.resolve()),key=key,language='en',num_speakers=2,hotwords='',expressions=False)
     errors=[];seen=[];edited_id=None
     phases=[];resumed_progress=None
     def execute(resume=None,kill=False):

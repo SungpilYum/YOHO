@@ -132,6 +132,18 @@ def verify(image):
             mlx_result = json.loads(report.read_text(encoding='utf-8'))
             if not mlx_result.get('ok') or not mlx_result.get('model_switch_prepared'):
                 raise RuntimeError('Frozen Apple GPU MOSS verification failed: ' + str(mlx_result))
+            import wave
+            long_sample = Path(folder) / 'three-windows.wav'
+            with wave.open(str(sample), 'rb') as source, wave.open(str(long_sample), 'wb') as output:
+                output.setparams(source.getparams())
+                output.writeframes(source.readframes(source.getnframes()) * 4)
+            report = reports / 'resume-mlx.json'
+            run([executable, '--release-smoke', long_sample, report], timeout=900,
+                env={**env, 'YOHO_RELEASE_SMOKE_ENGINE': 'moss-mlx', 'YOHO_SPEAKER_PROVIDER': 'coreml',
+                     'YOHO_VALIDATION_OFFLINE': '1'})
+            resume = json.loads(report.read_text(encoding='utf-8'))
+            if not resume.get('ok') or not resume.get('user_edit_preserved'):
+                raise RuntimeError('Frozen Apple GPU MOSS resume failed: ' + str(resume))
             env.pop('YOHO_RESIDENT_ENGINE')
             env.pop('YOHO_RESIDENT_CHECK_SWITCH')
             probe = run([sys.executable, '-c', 'import torch; print(torch.backends.mps.is_available())'],
@@ -165,6 +177,7 @@ def verify(image):
                 'ad_hoc_signature_valid': True, 'physical_m2_tested': False,
                 'frozen_mps': 'passed' if mps_available else 'unavailable_on_runner',
                 'frozen_mlx': 'passed', 'model_switch_prepared': True,
+                'frozen_mlx_resume': 'passed',
                 'whisper_metal': os.environ.get('YOHO_MAC_WHISPER_METAL') == '1',
             }, indent=2), encoding='utf-8')
         finally:

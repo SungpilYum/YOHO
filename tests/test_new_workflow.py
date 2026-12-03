@@ -75,8 +75,9 @@ def test_export_options_and_settings_live_in_dialogs():
     assert not d.merge_consecutive.isHidden() and not d.number_speakers.isHidden()
     d.format.setCurrentIndex(d.format.findData('project'))
     assert not d.timestamps.isEnabled() and not d.speakers.isEnabled()
+    from yoho.moss_mlx import offered
     settings=SettingsDialog(Preferences())
-    assert settings.engine.currentData() == "moss"
+    assert settings.engine.currentData() == ('moss-mlx' if offered() else 'moss')
     assert settings.value() == Preferences()
     d.close();settings.close()
 

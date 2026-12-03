@@ -40,7 +40,7 @@ def test_missing_package_license_triggers_preparation(tmp_path,monkeypatch):
 def test_reuses_verified_models_and_recreates_trusted_manifest(tmp_path,monkeypatch):
     monkeypatch.setattr(bootstrap,'ROOT',tmp_path)
     models={}
-    for key in ('turbo','moss','diarization'):
+    for key in ('turbo','moss','diarization','moss-mlx'):
         path=tmp_path/'models'/key;path.mkdir(parents=True)
         (path/'weights').write_bytes(key.encode())
         models[key]={'directory':'models/'+key,'prepare':'unused.py','manifest':{'files':{'weights':{
