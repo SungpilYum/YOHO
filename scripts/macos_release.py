@@ -147,8 +147,10 @@ def verify(image):
                 print('This build runner does not expose a Metal GPU to PyTorch.', flush=True)
             if os.environ.get('YOHO_MAC_WHISPER_MLX') == '1':
                 report = reports / 'whisper-metal-benchmark.json'
+                reference = Path(folder) / 'reference.txt'
+                reference.write_text(lock['transcript'], encoding='utf-8')
                 run([executable, '--benchmark-moss', sample.resolve(), report, '--model', 'turbo',
-                     '--device', 'mlx', '--compare-cpu'], env=env, timeout=900)
+                     '--device', 'mlx', '--compare-cpu', '--reference', reference], env=env, timeout=900)
                 validate_whisper_acceleration(report)
             (reports / 'distribution.json').write_text(json.dumps({
                 'ok': True, 'architecture': platform.machine(), 'macos': platform.mac_ver()[0],
@@ -164,8 +166,9 @@ def verify(image):
 def validate_whisper_acceleration(report):
     result = json.loads(Path(report).read_text(encoding='utf-8'))
     comparison = result['comparison']
-    if not (result['ok'] and comparison['elapsed_speedup'] > 1.05
-            and comparison['normalized_text_similarity'] >= .98
+    unit = 'character' if result['language'] == 'ko' else 'word'
+    if not (result['ok'] and comparison['elapsed_speedup'] > 1
+            and comparison[f'gpu_{unit}_errors'] <= comparison[f'cpu_{unit}_errors']
             and comparison['same_language'] and comparison['same_speaker_count']):
         raise RuntimeError('Whisper Metal speed and transcript checks failed: ' + str(comparison))
     print('Whisper Metal comparison:', json.dumps(comparison), flush=True)

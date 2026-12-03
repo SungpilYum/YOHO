@@ -36,6 +36,7 @@ def run(argv):
     parser.add_argument('--device', choices=['cpu', 'mps', 'cuda', 'mlx'], required=True)
     parser.add_argument('--model', choices=['moss', 'turbo'], default='moss')
     parser.add_argument('--compare-cpu', action='store_true')
+    parser.add_argument('--reference', type=Path)
     parser.add_argument('--runs', type=int, choices=[1, 2], default=2)
     parser.add_argument('--speaker-provider', choices=['cpu', 'cuda', 'coreml'], default='cpu')
     parser.add_argument('--language', choices=['en', 'ko'], default='en')
@@ -77,10 +78,36 @@ def run(argv):
                 'same_speaker_count': cpu_doc.detected_speakers == gpu_doc.detected_speakers,
                 'same_language': cpu_doc.language == gpu_doc.language,
             }
+            if args.reference:
+                tokens = normalized_characters if args.language == 'ko' else normalized_words
+                expected = tokens(args.reference.read_text(encoding='utf-8'))
+                unit = 'character' if args.language == 'ko' else 'word'
+                for label, doc in (('cpu', cpu_doc), ('gpu', gpu_doc)):
+                    recognized = tokens(' '.join(segment.text for segment in doc.segments))
+                    result['comparison'][f'{label}_{unit}_errors'] = edit_distance(expected, recognized)
+                result['comparison']['reference_units'] = len(expected)
     except Exception as error:
         result['error'] = f'{type(error).__name__}: {error}'
     atomic_write(args.report, json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result['ok'] else 1
+
+
+def normalized_words(text):
+    return re.sub(r'[^\w\s]+', '', text.casefold()).split()
+
+
+def normalized_characters(text):
+    return re.sub(r'[^\w]+', '', text.casefold())
+
+
+def edit_distance(reference, recognized):
+    previous = list(range(len(recognized) + 1))
+    for i, source in enumerate(reference, 1):
+        row = [i]
+        for j, target in enumerate(recognized, 1):
+            row.append(min(previous[j] + 1, row[-1] + 1, previous[j - 1] + (source != target)))
+        previous = row
+    return previous[-1]
 
 
 def measure(args, device):
