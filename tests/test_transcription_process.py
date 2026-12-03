@@ -110,3 +110,26 @@ def test_mps_operation_failure_retries_on_cpu_from_saved_window(tmp_path, monkey
     assert calls == ['auto', 'cpu']
     assert [kind for kind, _ in list(events.queue)].count('result') == 1
     assert not any(kind == 'error' for kind, _ in list(events.queue))
+
+
+def test_whisper_gpu_failure_releases_model_and_resumes_cpu(tmp_path, monkeypatch):
+    from yoho import engine, whisper_backend
+
+    path = tmp_path / 'whisper.progress.json'
+    events, calls = Queue(), []
+    doc = Transcript('a', [Segment(0, 1, '완료된 대사', 'A')], resume_data={'until': 1})
+    monkeypatch.setattr(whisper_backend, 'release_accelerator', lambda device: calls.append(device))
+
+    def transcribe(*args, **kwargs):
+        if kwargs['whisper_device'] is None:
+            kwargs['partial'](doc)
+            raise whisper_backend.WhisperAcceleratorError('CUDA stopped', 'cuda')
+        calls.append(kwargs['whisper_device'])
+        assert kwargs['resume'].segments[0].id == doc.segments[0].id
+        return doc
+
+    monkeypatch.setattr(engine, 'transcribe_session', transcribe)
+    config = dict(audio='a', key='turbo', language='ko', num_speakers=2, hotwords='', expressions=False)
+    child(config, events, Event(), str(path))
+    assert calls == ['cuda', 'cpu']
+    assert list(events.queue)[-1][0] == 'result'
