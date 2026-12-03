@@ -28,6 +28,12 @@ def test_recording_beyond_the_model_context_is_planned_to_the_end():
     assert all(end - start + overlap_length(end - start) < 90 * 60 for start, end in windows)
 
 
+def test_apple_memory_reserve_allows_short_audio_with_low_headroom():
+    for device in ('mlx', 'mps'):
+        window = estimate_window(768 * 1024**2, 2, 'stable', device)
+        assert plan_windows(17, window) == [[0, 17]]
+
+
 def test_overlap_reconciles_swapped_ids_and_preserves_unmatched_distinctions():
     previous = [Segment(15, 18, '이 부분부터 이어서 말씀할게요', 'A'),
                 Segment(19, 21, '지금 말씀하신 내용을 이해했습니다', 'B')]

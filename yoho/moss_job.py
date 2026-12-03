@@ -185,7 +185,11 @@ def transcribe_moss(audio, language, count, hotwords, status, progress, cancel, 
     maximum = estimate_window(free, cache_bytes, memory_policy, device)
     if window_limit is not None:
         maximum = min(maximum, window_limit)
-    windows = data['windows'] if resume else plan_windows(duration, maximum)
+    try:
+        windows = data['windows'] if resume else plan_windows(duration, maximum)
+    except MemoryError as error:
+        error.add_note(f'MOSS {device}: {free // 1024**2} MiB available, {maximum}s window, {memory_policy}')
+        raise
     data['windows'] = windows
     if len(windows) > 1:
         status(f'메모리에 맞춰 녹음을 {len(windows)}개 구간으로 처리합니다.')

@@ -53,6 +53,7 @@ def run(argv):
     socket.socket.connect = offline
     socket.create_connection = offline
     result = {'ok': False, 'version': __version__, 'model': args.model, 'requested_device': args.device}
+    device = args.device
     try:
         with args.audio.open('rb') as audio:
             result['audio_sha256'] = hashlib.file_digest(audio, 'sha256').hexdigest()
@@ -62,9 +63,11 @@ def run(argv):
             from .runtime import clear_models
             baseline_device = 'mps' if args.compare_mps else 'cpu'
             baseline_key = 'moss' if args.model == 'moss-mlx' else args.model
+            device = baseline_device
             baseline, baseline_doc = measure(args, baseline_device, baseline_key)
             close_speaker_worker()
             clear_models()
+        device = args.device
         acceleration, gpu_doc = measure(args, args.device)
         result.update(acceleration, ok=True)
         if baseline:
@@ -92,6 +95,9 @@ def run(argv):
                 result['comparison']['reference_units'] = len(expected)
     except Exception as error:
         result['error'] = f'{type(error).__name__}: {error}'
+        result['failed_device'] = device
+        if getattr(error, '__notes__', None):
+            result['details'] = error.__notes__
     atomic_write(args.report, json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result['ok'] else 1
 

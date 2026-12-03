@@ -5,7 +5,7 @@ on:
       release_tag:
         description: Existing Mac release tag pointing to this commit
         required: true
-        default: v0.12.0-macos.3
+        default: v0.12.0-macos.4
       draft_release:
         description: Keep the verified package in a draft GitHub release
         type: boolean
@@ -75,8 +75,10 @@ jobs:
           for language in en ko; do
             if [ "$language" = en ]; then sample=samples/1-two-speakers-en.wav; reference=samples/1-two-speakers-en.txt; else sample=samples/korean-reference.flac; reference=samples/korean-reference.txt; fi
             report="build/verification/macos/moss-mlx-$language.json"
-            "$python_path" run_yoho.py --benchmark-moss "$sample" "$report" --model moss-mlx --device mlx --compare-mps --language "$language" --reference "$reference"
+            result=0
+            "$python_path" run_yoho.py --benchmark-moss "$sample" "$report" --model moss-mlx --device mlx --compare-mps --language "$language" --reference "$reference" || result=$?
             cat "$report"
+            test "$result" -eq 0
             "$python_path" scripts/macos_release.py check-mlx "$report"
           done
       - name: Build complete offline app and disk image

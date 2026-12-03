@@ -45,6 +45,9 @@ def estimate_window(free, cache_bytes, policy, device='mlx'):
     per_token = 2 * 28 * 8 * 128 * cache_bytes
     tokens_per_second = AUDIO_TOKENS_PER_SECOND + TIMESTAMP_TOKENS_PER_SECOND + OUTPUT_TOKENS_PER_SECOND
     fraction, reserve = (.82, 768 * MIB) if policy == 'maximum' else (.60, 1280 * MIB)
+    # On smaller unified-memory devices, keep a share of the remaining memory
+    # free instead of making the desktop reserve larger than the whole budget.
+    reserve = min(reserve, free // 4)
     budget = free * fraction - reserve - PROMPT_ALLOWANCE * per_token
     if budget <= 0:
         return 0
