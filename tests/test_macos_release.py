@@ -8,7 +8,7 @@ def bundled_models(tmp_path, monkeypatch):
     monkeypatch.setattr(macos_release, 'ROOT', tmp_path)
     app = tmp_path / 'YOHO.app'
     models = {}
-    for name in ('turbo', 'diarization', 'moss', 'moss-mlx'):
+    for name in ('turbo', 'moss', 'moss-mlx'):
         directory = app / 'Contents/Resources/models' / name
         directory.mkdir(parents=True)
         (directory / 'weights').write_bytes(b'original')
@@ -20,7 +20,7 @@ def bundled_models(tmp_path, monkeypatch):
 
 def test_installed_mac_model_check_reads_bundle_and_rejects_same_size_corruption(tmp_path, monkeypatch):
     app, _ = bundled_models(tmp_path, monkeypatch)
-    assert macos_release.verify_models(app) == 4
+    assert macos_release.verify_models(app) == 3
     (app / 'Contents/Resources/models/moss/weights').write_bytes(b'corrupt!')
     with pytest.raises(RuntimeError, match='Bundled model mismatch: moss/weights'):
         macos_release.verify_models(app)

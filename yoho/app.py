@@ -28,6 +28,7 @@ def supported_file(path):
 
 class MainWindow(QMainWindow):
     job_completed = Signal(str)
+    show_transcription_updates = True
     ready_to_transcribe = '준비됐습니다. 시작을 누르면 변환하고 작업을 자동 저장합니다.'
 
     def __init__(self, preferences=None, workspace_root=None, workspace_enabled=True, *, light=False, inference=None):
@@ -488,8 +489,9 @@ class MainWindow(QMainWindow):
         return False
 
     def refresh_count(self):
+        from .resume import can_continue
         available = self.worker is None and not self.other_job_running()
-        self.resume_transcription_btn.setEnabled(available and bool(self.doc.resume_data and not self.doc.resume_data.get('complete')))
+        self.resume_transcription_btn.setEnabled(available and can_continue(self.doc.resume_data))
         self.speaker_analyze_btn.setEnabled(available and bool(self.doc.segments))
         detail = f" · 화자 {self.doc.detected_speakers}명" if self.doc.detected_speakers is not None else ""
         phase = {"transcribing": " · 음성 변환 중", "expressions": " · 비언어 분석 중", "cancelled": " · 중단됨", "error": " · 처리 중 오류"}.get(self.doc.processing_state, "")
@@ -549,6 +551,8 @@ class MainWindow(QMainWindow):
         if self._retranscription_edits:incoming.segments.sort(key=lambda s:s.start)
         if incoming.resume_data and self._retranscription_map:
             incoming.resume_data['revision_id_map']={**incoming.resume_data.get('revision_id_map',{}),**self._retranscription_map}
+            if 'draft_ids' in incoming.resume_data:
+                incoming.resume_data['draft_ids']=[self._retranscription_map.get(key,key) for key in incoming.resume_data['draft_ids']]
             raw=incoming.resume_data.get('raw_speakers',{})
             raw.update({old:raw[new] for new,old in self._retranscription_map.items() if new in raw})
         if self.doc:
@@ -892,17 +896,18 @@ class MainWindow(QMainWindow):
         self._retranscription_edits=previous
         self._retranscription_map={}
         self._next_transcription_config=dict(audio=str(audio),key=pref.engine,language=pref.language,num_speakers=count,
-            hotwords=pref.hotwords,expressions=pref.expressions,resume=None)
+            hotwords=pref.hotwords,expressions=False,resume=None,memory_policy=pref.memory_policy)
         self.workspace.mark(data=True)
         self.workspace.save_now()
         self.launch(lambda w: engine.transcribe_session(audio, key=pref.engine, language=pref.language,
             status=w.status.emit, progress=w.progress.emit, cancel=w.cancel,
             speaker_progress=w.speaker_progress.emit, execution=w.execution.emit,
-            num_speakers=count, hotwords=pref.hotwords, expressions=pref.expressions,
+            num_speakers=count, hotwords=pref.hotwords, expressions=False, memory_policy=pref.memory_policy,
             partial=getattr(w, "publish", lambda _: None)), self.transcribed)
 
     def resume_transcription(self):
-        if self.light or self.worker or not self.doc or not self.doc.resume_data:return
+        from .resume import can_continue
+        if self.light or self.worker or not self.doc or not can_continue(self.doc.resume_data):return
         self.table.itemDelegate().commit_active()
         if not self.workspace.flush(checkpoint=True):return
         from copy import deepcopy
@@ -921,11 +926,14 @@ class MainWindow(QMainWindow):
         from .startup import ensure_model
         if not ensure_model(self, self.inference, saved, self.preferences.theme):
             return
-        self._retranscription_edits={s.id:deepcopy(s) for s in self.doc.segments if s.revision_unmatched}
+        drafts = set(self.doc.resume_data.get('draft_ids', ()))
+        self._retranscription_edits={s.id:deepcopy(s) for s in self.doc.segments if s.revision_unmatched
+            or s.id in drafts and (s.text_edited or s.speaker_edited or s.expression_source=='edited'
+                                   or any(v.get('user') is not None for v in s.versions.values()))}
         self._retranscription_map={}
         config=dict(audio=self.doc.audio_path,key=signature['engine'],language=signature['language'],
-            num_speakers=signature['speakers'],hotwords=signature['hotwords'],expressions=self.preferences.expressions,
-            resume=deepcopy(self.doc))
+            num_speakers=signature['speakers'],hotwords=signature['hotwords'],expressions=False,
+            resume=deepcopy(self.doc),memory_policy=signature['memory_policy'])
         self._next_transcription_config=config
         self.doc.processing_state='transcribing';self.refresh_count()
         self.launch(lambda w:engine.transcribe_session(Path(config['audio']),**{k:v for k,v in config.items() if k!='audio'},
@@ -947,7 +955,7 @@ class MainWindow(QMainWindow):
 
     def transcribed(self, doc):
         self.apply_partial(doc)
-        message = f"완료 · 화자 {doc.detected_speakers}명. 화자 이름을 지정하고 내용을 확인하세요."
+        message = '전사 완료 · 화자는 직접 지정할 수 있습니다.' if doc.detected_speakers is None else f'전사 완료 · 화자 {doc.detected_speakers}명'
         if doc.requested_speakers is not None and doc.requested_speakers != doc.detected_speakers:
             message += f" 지정한 {doc.requested_speakers}명과 감지 인원이 다릅니다."
         if "구간 복구" in doc.model:
@@ -996,7 +1004,8 @@ class MainWindow(QMainWindow):
         self.worker.progress.connect(self.job_panel.progress)
         self.worker.speaker_progress.connect(self.job_panel.speaker_progress)
         self.worker.execution.connect(self.show_execution)
-        self.worker.partial.connect(self.apply_partial)
+        if self.show_transcription_updates or result_handler.__name__ != 'transcribed':
+            self.worker.partial.connect(self.apply_partial)
         self.worker.result.connect(result_handler)
         self.worker.error.connect(self.analysis_error)
         self.worker.finished.connect(self.work_finished)
@@ -1019,6 +1028,16 @@ class MainWindow(QMainWindow):
 
     def work_finished(self):
         worker, self.worker = self.worker, None
+        if (not self.show_transcription_updates and self.doc and self.job_panel.kind == 'convert'
+                and self.doc.processing_state != 'complete' and self.workspace.path and self.workspace.identity):
+            from .resume import recover_progress
+            state = 'cancelled' if worker.cancel.is_set() else self.doc.processing_state
+            try:
+                self.apply_partial(recover_progress(self.doc, self.workspace.path, self.workspace.identity))
+                if not self.doc.resume_data.get('complete'):
+                    self.doc.processing_state = state
+            except (OSError, ValueError) as error:
+                self.status.setText(str(error))
         if self.doc and worker.cancel.is_set() and self.doc.processing_state != "complete":
             self.doc.processing_state = "cancelled"
             self.dirty = True

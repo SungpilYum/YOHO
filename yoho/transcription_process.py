@@ -74,7 +74,8 @@ def transcribe_job(config, events, cancel, checkpoint, *, read_ack=None, report_
                     speaker_progress=lambda stage, value: events.put(('speaker_progress', (stage, value))),
                     execution=lambda *value: events.put(('execution', value)),
                     whisper_device='cpu' if whisper_cpu_retry else prepared_device if config['key'] == 'turbo' else None,
-                    cancel=cancel,partial=publish,**({'resume':current} if current and current.resume_data else {}))
+                    cancel=cancel,partial=publish,**({'resume':current} if current and current.resume_data else {}),
+                    **{key: config[key] for key in ('memory_policy', 'window_limit') if key in config})
                 publish(doc)
                 info = None
                 if report_cache:
@@ -89,7 +90,7 @@ def transcribe_job(config, events, cancel, checkpoint, *, read_ack=None, report_
                 whisper_cpu_retry = True
                 failed_whisper_device = error.device
             except Exception as exc:
-                if config['key'] == 'moss-mlx':
+                if config['key'] == 'moss-mlx' or 'memory_policy' in config and config['key'] == 'moss':
                     raise
                 mps_error = isinstance(exc, MPSExecutionError)
                 keep_gpu = os.environ.get('YOHO_SPEAKER_PROVIDER') in ('cuda', 'coreml')
@@ -117,7 +118,7 @@ def transcribe_job(config, events, cancel, checkpoint, *, read_ack=None, report_
     except engine.Cancelled:
         events.put(('cancelled',None))
     except Exception as exc:
-        events.put(('error',f'{type(exc).__name__}: {exc} · 저장된 구간부터 다시 이어서 처리할 수 있습니다.'))
+        events.put(('error',f'{type(exc).__name__}: {exc} · 저장된 대사는 복구할 수 있습니다.'))
 
 
 class TranscriptionWorker(Worker):

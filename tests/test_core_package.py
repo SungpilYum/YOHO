@@ -11,7 +11,6 @@ def test_core_package_disables_only_unavailable_expression_inference(monkeypatch
     w=MainWindow(preferences=prefs,workspace_enabled=False)
     assert not w.preferences.expressions
     dialog=SettingsDialog(w.preferences)
-    assert not dialog.expressions.isEnabled() and not dialog.expressions.isChecked()
-    assert '확장팩' in dialog.expressions.text()
+    assert not dialog.value().expressions
     assert w.table.horizontalHeaderItem(4).text()=='비언어'
     dialog.close();w.close();app.processEvents()

@@ -1,0 +1,91 @@
+"""Estimate a safe whole-context input from the device's current headroom."""
+import math
+
+
+CONTEXT_TOKENS = 131_072
+AUDIO_TOKENS_PER_SECOND = 12.5
+TIMESTAMP_TOKENS_PER_SECOND = 1.0
+# Allow for timestamps, speaker tags and dense speech in the generated transcript.
+OUTPUT_TOKENS_PER_SECOND = 12
+PROMPT_ALLOWANCE = 1024
+OVERLAP_SECONDS = 24
+MIN_WINDOW_SECONDS = 15
+MIB = 1024**2
+
+
+def generation_budget(seconds):
+    audio_tokens = math.ceil(seconds * (AUDIO_TOKENS_PER_SECOND + TIMESTAMP_TOKENS_PER_SECOND))
+    return min(CONTEXT_TOKENS - audio_tokens - PROMPT_ALLOWANCE,
+               max(512, math.ceil(seconds * OUTPUT_TOKENS_PER_SECOND) + 256))
+
+
+def available_bytes(device):
+    import psutil
+
+    if device == 'cuda':
+        import torch
+        free, _ = torch.cuda.mem_get_info()
+        reserved = torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
+        return free + max(0, reserved)
+    available = psutil.virtual_memory().available
+    if device == 'mlx':
+        import mlx.core as mx
+        limit = mx.device_info()['max_recommended_working_set_size']
+        return min(available, max(0, limit - mx.get_active_memory()))
+    if device == 'mps':
+        import torch
+        limit = torch.mps.recommended_max_memory() - torch.mps.driver_allocated_memory()
+        return min(available, max(0, limit))
+    return available
+
+
+def estimate_window(free, cache_bytes, policy):
+    # A cache token has keys and values for all 28 layers, eight KV heads,
+    # and 128 dimensions per head. Weights are already loaded when sampled.
+    per_token = 2 * 28 * 8 * 128 * cache_bytes
+    tokens_per_second = AUDIO_TOKENS_PER_SECOND + TIMESTAMP_TOKENS_PER_SECOND + OUTPUT_TOKENS_PER_SECOND
+    fraction, reserve = (.82, 768 * MIB) if policy == 'maximum' else (.60, 1280 * MIB)
+    budget = free * fraction - reserve - PROMPT_ALLOWANCE * per_token
+    return max(0, math.floor(budget / (per_token * tokens_per_second)))
+
+
+def plan_windows(duration, maximum):
+    context_limit = (CONTEXT_TOKENS - 2 * PROMPT_ALLOWANCE) / (
+        AUDIO_TOKENS_PER_SECOND + TIMESTAMP_TOKENS_PER_SECOND + OUTPUT_TOKENS_PER_SECOND)
+    if duration > min(90 * 60, context_limit):
+        raise ValueError('이 녹음은 MOSS의 단일 입력 한도를 초과합니다. 더 짧은 녹음을 선택하세요.')
+    if maximum < min(duration, MIN_WINDOW_SECONDS):
+        raise MemoryError('전사에 필요한 여유 메모리가 부족합니다. 다른 앱을 닫은 뒤 다시 시도하세요.')
+    if duration <= maximum:
+        return [[0.0, duration]]
+    owned = maximum - overlap_length(maximum)
+    count = math.ceil(duration / owned)
+    return [[duration * i / count, duration * (i + 1) / count] for i in range(count)]
+
+
+def overlap_length(length):
+    return min(OVERLAP_SECONDS, length / 4)
+
+
+def out_of_memory(error):
+    if isinstance(error, MemoryError):
+        return True
+    detail = str(error).casefold()
+    markers = ('out of memory', 'insufficient memory', 'failed to allocate', 'cannot allocate memory',
+               'exceeded the memory limit', 'exceeded memory limit', 'maximum allowed memory',
+               'memory allocation failed', 'allocation exceeds', 'allocator limit')
+    return any(marker in detail for marker in markers)
+
+
+def release_scratch(device):
+    import gc
+    gc.collect()
+    if device == 'mlx':
+        import mlx.core as mx
+        mx.clear_cache()
+    elif device == 'cuda':
+        import torch
+        torch.cuda.empty_cache()
+    elif device == 'mps':
+        import torch
+        torch.mps.empty_cache()

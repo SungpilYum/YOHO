@@ -22,6 +22,7 @@ from .dialogs import SettingsDialog
 from .preferences import Preferences
 from .revisions import visible_revision
 from .theme import TranscriptDelegate, apply_theme
+from .transcription_state import TranscriptionState
 from .waveform import WaveformSlider
 from .workspace import AudioIdentity, WorkspaceStore
 from .workspace_io import WorkspaceLookup
@@ -162,6 +163,7 @@ class WorkPane(MainWindow):
     """Each open tab keeps its own document, player, correction widget and writer."""
 
     ready_to_transcribe = "준비됐습니다. 제목 옆 전사 도구에서 전사를 시작하세요."
+    show_transcription_updates = False
 
     def __init__(self, shell):
         super().__init__(preferences=shell.preferences, workspace_root=shell.store.root,
@@ -174,6 +176,7 @@ class WorkPane(MainWindow):
         self.connected = False
         self.initial_source = None
         self.saved_tab_view = None
+        self.open_recovery_path = None
         self.legacy_panel = self.takeCentralWidget()
         self.legacy_panel.setParent(self)
         self.legacy_panel.hide()
@@ -242,8 +245,7 @@ class WorkPane(MainWindow):
             super().resume_transcription()
 
     def start_speaker_analysis(self):
-        if self.can_process_audio():
-            super().start_speaker_analysis()
+        self.status.setText('자동 화자 구분은 MOSS 전사에서 함께 실행합니다.')
 
     def can_process_audio(self):
         return bool(self.can_create_work() and self.doc is not None and self.workspace.path)
@@ -257,12 +259,17 @@ class WorkPane(MainWindow):
             self.workspace.new_work()
 
     def can_resume_audio(self):
-        return bool(self.doc and self.doc.resume_data.get("signature") and not self.doc.resume_data.get("complete"))
+        from .resume import can_continue
+        return bool(self.doc and can_continue(self.doc.resume_data))
 
     def launch(self, action, result_handler):
         if self.light or self.shell.transcription_blocked(self):
             return
         super().launch(action, result_handler)
+        if self.worker and self.job_panel.kind == 'convert':
+            self.open_recovery_path = None
+            self.worker.status.connect(self.update_transcript_view)
+        self.update_editor_header()
         self.shell.job_changed()
 
     def work_finished(self):
@@ -275,6 +282,7 @@ class WorkPane(MainWindow):
         if self.worker is not None:
             self.cancel_btn.setText("중단 중…")
             self.status.setText("저장된 구간을 보관하고 안전하게 중단하는 중입니다…")
+            self.update_transcript_view()
 
     def leave_view(self):
         self.table.itemDelegate().commit_active()
@@ -301,6 +309,7 @@ class WorkPane(MainWindow):
         if self.doc is not None:
             self.refresh_table()
             self.resize_transcript_rows()
+        self.update_transcript_view()
 
     def apply_layout_density(self):
         compact = self.preferences.layout_density == 'compact'
@@ -308,6 +317,7 @@ class WorkPane(MainWindow):
         self.centralWidget().layout().setSpacing(5 if compact else 10)
         self.seek.setMinimumHeight(32 if compact else 48)
         self.resize_transcript_rows()
+        self.update_transcript_view()
 
     def build_editor(self):
         page, layout = self.page_layout(None)
@@ -373,8 +383,36 @@ class WorkPane(MainWindow):
         self.table.set_frame_radius(12)
         for column, width in ((0, 116), (1, 116), (2, 120), (4, 122)):
             self.table.setColumnWidth(column, width)
-        layout.addWidget(self.table, 1)
+        self.transcript_view = QStackedWidget()
+        self.transcript_view.addWidget(self.table)
+        self.transcript_state = TranscriptionState(self.cancel_work, self.open_recovery,
+                                                    lambda: self.shell.show_page('clients'))
+        self.transcript_view.addWidget(self.transcript_state)
+        layout.addWidget(self.transcript_view, 1)
         return page
+
+    def open_recovery(self):
+        self.open_recovery_path = self.workspace.path
+        self.update_transcript_view()
+
+    def update_transcript_view(self, note=''):
+        if not hasattr(self, 'transcript_view'):
+            return
+        converting = self.worker is not None and self.job_panel.kind == 'convert'
+        data = self.doc.resume_data if self.doc else {}
+        recovered = bool(not self.worker and self.doc and self.doc.segments
+                         and self.doc.processing_state in ('cancelled', 'error') and data.get('signature')
+                         and not data.get('complete') and self.workspace.path != self.open_recovery_path)
+        if converting or recovered:
+            until = max((row.end for row in self.doc.segments if not row.revision_unmatched), default=0) if recovered else 0
+            self.transcript_state.update_state(recovered, self.preferences.theme,
+                self.preferences.layout_density == 'compact', until=until,
+                stopping=converting and not self.cancel_btn.isEnabled(),
+                note=note if note.startswith(('메모리에 맞춰', '메모리 부족으로')) else '')
+        self.transcript_view.setCurrentIndex(int(converting or recovered))
+        self.correction_legend.setVisible(not converting and not recovered)
+        self.status.setVisible(not converting)
+        self.progress_box.setVisible(self.worker is not None and not converting)
 
     def build_transcription_tools(self):
         self.transcription_tools = QPushButton("전사 도구")
@@ -395,7 +433,6 @@ class WorkPane(MainWindow):
         self.transcription_menu.addSeparator()
         self.resume_action = self.transcription_menu.addAction("전사 이어서", self.resume_transcription)
         self.start_action = self.transcription_menu.addAction("전사 시작", self.start_transcription)
-        self.speaker_action = self.transcription_menu.addAction("화자만 다시 분석", self.start_speaker_analysis)
         self.transcription_menu.addSeparator()
         self.new_work_action = self.transcription_menu.addAction("새 작업", self.create_new_work)
         self.transcription_menu.aboutToShow.connect(self.update_transcription_tools)
@@ -409,12 +446,11 @@ class WorkPane(MainWindow):
         if not can_create:
             self.transcription_menu.hide()
         self.transcription_tools.setEnabled(can_create)
-        self.speaker_settings_action.setVisible(available)
+        self.speaker_settings_action.setVisible(available and self.preferences.engine != 'turbo')
         self.resume_action.setVisible(available and self.can_resume_audio())
         has_previous_work = bool(self.doc and (self.doc.segments or self.doc.resume_data))
         self.start_action.setText("처음부터 전사…" if has_previous_work else "전사 시작")
         self.start_action.setVisible(available)
-        self.speaker_action.setVisible(available and bool(self.doc and self.doc.segments))
 
     def make_rate_control(self):
         self.rate_control = QComboBox()
@@ -509,13 +545,13 @@ class WorkPane(MainWindow):
         detached = self.doc is not None and not self.connected
         self.connection_notice.setVisible(detached)
         self.example_relink_button.setVisible(bool(detached and self.example_audio and meta.get("preview_fixture")))
-        self.progress_box.setVisible(self.worker is not None)
-        if self.worker is not None:
+        if self.worker is not None and self.job_panel.kind != 'convert':
             self.cancel_btn.setText("중단" if self.cancel_btn.isEnabled() else "중단 중…")
             self.cancel_btn.show()
         self.editor_drop.message.setText("원본 오디오 놓기" if detached else "오디오 또는 YOHO 파일 놓기")
         self.playback.setEnabled(not detached)
         self.update_transcription_tools()
+        self.update_transcript_view()
         if detached:
             for control in (self.transcribe_btn, self.resume_transcription_btn, self.speaker_analyze_btn):
                 control.setEnabled(False)

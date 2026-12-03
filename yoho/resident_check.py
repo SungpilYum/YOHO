@@ -34,7 +34,7 @@ def run(audio, root, report):
         startup_time = time.monotonic() - started
         device = os.environ.get('YOHO_RESIDENT_EXPECT_DEVICE', 'cuda')
         assert splash.bar.value() == 100 and splash.prepared['device'] == device
-        assert splash.prepared['speaker_device'] == {'mps': 'coreml', 'mlx': 'coreml'}.get(device, device)
+        assert 'speaker_device' not in splash.prepared
         assert splash.prepared['model_loads'] == 1
         shell = Workbench(preferences=preferences, workspace_root=root, inference=service)
         shell.show()
@@ -61,7 +61,8 @@ def run(audio, root, report):
             assert window.transcription_tools.isEnabled() and window.start_action.text() == '전사 시작'
             window.start_action.trigger()
             worker = window.worker
-            assert worker is not None and window.progress_box.isVisible() and window.cancel_btn.isVisible()
+            assert worker is not None and window.transcript_state.isVisible() and window.transcript_state.stop.isVisible()
+            assert window.table.isHidden() and window.transcript_state.heading.text() == '전사 중'
             assert not window.transcription_tools.isEnabled()
             wait(app, lambda: bool(window.doc.segments) or bool(errors), timeout=180)
             first = time.monotonic() - started
@@ -70,7 +71,8 @@ def run(audio, root, report):
             assert service.process.pid == pid and service.process.is_alive()
             assert worker.job_info['moss_model_loads'] == 1
             assert window.doc.resume_data['complete'] and window.doc.detected_speakers == 2
-            assert window.progress_box.isHidden() and not window.cancel_btn.isVisible()
+            assert len(window.doc.resume_data['windows']) == 1 and window.doc.diarization_model == 'MOSS'
+            assert window.transcript_state.isHidden() and window.table.isVisible()
             text = [row.text for row in window.doc.segments]
             if original is None:
                 original = deepcopy(text)
@@ -84,11 +86,6 @@ def run(audio, root, report):
                 assert window.workspace.path != first_path and not window.doc.segments
 
         window.table.item(0, 3).setText('Full에서 교정한 내용')
-        window.start_speaker_analysis()
-        assert window.worker is not None
-        wait(app, lambda: window.worker is None or bool(errors), timeout=180)
-        assert not errors, errors
-        assert service.process.pid == pid and window.doc.resume_data['speaker_update_ranges']
         assert window.doc.segments[0].text == 'Full에서 교정한 내용'
         audio_copy = root / 'transfer' / audio.name
         audio_copy.parent.mkdir()
@@ -112,7 +109,7 @@ def run(audio, root, report):
         result.update(ok=True, startup_s=round(startup_time, 3), startup=splash.prepared, runs=runs,
                       transfer=str(transfer), original_audio=str(old_audio), shutdown_clean=True,
                       waveform=True, progress_card_visibility=True, font=FONT_FAMILY, rounded_speaker_control=True,
-                      new_work_action=True, wide_round_logo=True, resident_speaker_analysis=True,
+                      new_work_action=True, wide_round_logo=True, moss_speaker_labels=True,
                       model_switch_prepared=switched)
     except Exception:
         result['error'] = traceback.format_exc()

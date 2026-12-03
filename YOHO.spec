@@ -3,7 +3,7 @@ from PyInstaller.utils.hooks import collect_all
 datas, binaries, hiddenimports = [], [], []
 datas.append(("yoho/assets/nanum-square-round", "yoho/assets/nanum-square-round"))
 datas.append(("yoho/assets/branding", "yoho/assets/branding"))
-for package in ["faster_whisper", "ctranslate2", "onnxruntime", "tokenizers", "sherpa_onnx", "transformers"]:
+for package in ["faster_whisper", "ctranslate2", "onnxruntime", "tokenizers", "transformers"]:
     d, b, h = collect_all(package)
     datas += d
     binaries += b
@@ -18,11 +18,6 @@ if sys.platform == 'darwin' and os.environ.get('YOHO_MAC_WHISPER_METAL') == '1':
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text('CTranslate2 MPS\n', encoding='utf-8')
     datas.append((str(marker), 'models'))
-if os.environ.get("YOHO_BUILD_SPEAKER_CUDA") == "1":
-    from bootstrap import SPEAKER_CUDA_LIBS
-    native_path = Path(SPECPATH) / "models/speaker-cuda"
-    for name in (*SPEAKER_CUDA_LIBS, "SHERPA-ONNX-LICENSE"):
-        datas.append((str(native_path / name), "models/speaker-cuda"))
 if os.environ.get("YOHO_BUILD_MODEL_ROOT"):
     import yoho.engine as build_engine
     build_engine.model_root = lambda: Path(os.environ["YOHO_BUILD_MODEL_ROOT"])
@@ -49,19 +44,6 @@ for name in MODEL_FILES:
         raise RuntimeError(f"Model checksum mismatch: {name}")
 for name in [*MODEL_FILES, "manifest.json", "MODEL-LICENSE.txt", "README.md"]:
     datas.append((str(model_dir / name), "models/turbo"))
-from yoho.diarization import model_path as diarization_path, ready as diarization_ready, FILES
-if not diarization_ready():
-    raise RuntimeError("Run scripts/prepare_diarization.py before building")
-dp = diarization_path()
-dm = json.loads((dp / "manifest.json").read_text(encoding="utf-8"))
-for name in FILES:
-    with (dp / name).open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    if digest != dm["files"][name]["sha256"]:
-        raise RuntimeError(f"Diarization model checksum mismatch: {name}")
-for path in dp.iterdir():
-    if path.is_file():
-        datas.append((str(path), "models/diarization"))
 from yoho.moss import model_path as moss_path, ready as moss_ready
 if not moss_ready():
     raise RuntimeError("Run scripts/prepare_moss.py before building")

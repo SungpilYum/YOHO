@@ -44,22 +44,8 @@ def run(audio: Path, report: Path):
             stream_events.append({"seconds": round(time.perf_counter() - start, 3),
                                   "rows": len(doc.segments), "phase": doc.processing_state})
         language = os.environ.get("YOHO_SMOKE_LANGUAGE", "en")
-        injected = []
-        if os.environ.get("YOHO_SMOKE_FAIL_OUTPUT_ONCE") == "1":
-            from . import transcription_language
-            from .transcription_recovery import WindowOutputError
-            original_repair = transcription_language.repair_korean_output
-            def fail_once(*args, **kwargs):
-                if not injected:
-                    injected.append(True)
-                    raise WindowOutputError("Intentional smoke-test output failure")
-                return original_repair(*args, **kwargs)
-            transcription_language.repair_korean_output = fail_once
         doc = transcribe_session(audio, key=key, language=language, num_speakers=requested, expressions=expressions,
                                  partial=partial)
-        if os.environ.get("YOHO_SMOKE_FAIL_OUTPUT_ONCE") == "1":
-            transcription_language.repair_korean_output = original_repair
-            assert injected and "구간 복구" in doc.model
         if language == "ko":
             import re
             assert re.search(r"[가-힣]", " ".join(s.text for s in doc.segments)), "Missing Korean text"

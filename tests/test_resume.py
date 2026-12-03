@@ -39,17 +39,17 @@ def test_whisper_resume_crops_audio_and_offsets_word_times(tmp_path,monkeypatch)
     from yoho import engine,runtime,diarization
     from yoho.resume import signature
     audio=tmp_path/'a.wav';audio.write_bytes(b'audio')
-    settings=signature(audio,'turbo','ko',2,'')
+    settings=signature(audio,'turbo','ko',None,'',memory_policy='stable')
     prefix=Segment(0,9,'이전 결과','A')
     saved=Transcript(str(audio),[prefix],resume_data={'signature':settings,'until':10})
     monkeypatch.setattr(engine,'ready',lambda *_:True)
     monkeypatch.setattr(runtime,'load_audio',lambda _:np.zeros(320000,dtype=np.float32))
-    monkeypatch.setattr(diarization,'diarize',lambda *a,**kw:[diarization.Turn(0,20,'A')])
+    monkeypatch.setattr(diarization,'diarize',lambda *a,**kw:pytest.fail('Whisper must only transcribe'))
     seen=[]
     part=SimpleNamespace(start=0,end=2,text='다음',words=[SimpleNamespace(start=.2,end=1.7,word='다음')])
     model=SimpleNamespace(transcribe=lambda samples,**kwargs:(seen.append(len(samples)) or iter([part]),SimpleNamespace(language='ko',duration=10)))
     monkeypatch.setattr(runtime,'cached_model',lambda *a:model)
     result=engine.transcribe(audio,key='turbo',language='ko',num_speakers=2,resume=saved)
     assert seen==[160000] and result.segments[0].id==prefix.id
-    assert result.segments[1].start==10.2 and result.segments[1].end==11.7
+    assert (result.segments[1].start, result.segments[1].end, result.segments[1].speaker) == (10, 12, '미지정')
     assert result.resume_data['until']==12 and result.resume_data['complete']

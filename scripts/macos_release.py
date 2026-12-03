@@ -36,7 +36,7 @@ def verify_models(app):
     model_root = app / 'Contents/Resources/models'
     lock = json.loads((ROOT / 'models.lock.json').read_text(encoding='utf-8'))
     count = 0
-    for key in ('turbo', 'diarization', 'moss', 'moss-mlx'):
+    for key in ('turbo', 'moss', 'moss-mlx'):
         component = lock['models'][key]
         directory = model_root / Path(component['directory']).name
         required = {**component['manifest']['files'], **component.get('extra_files', {})}
@@ -144,6 +144,11 @@ def verify(image):
             resume = json.loads(report.read_text(encoding='utf-8'))
             if not resume.get('ok') or not resume.get('user_edit_preserved'):
                 raise RuntimeError('Frozen Apple GPU MOSS resume failed: ' + str(resume))
+            whisper = reports / 'whisper-transcript-only.json'
+            run([executable, '--benchmark-moss', sample.resolve(), whisper, '--model', 'turbo',
+                 '--device', 'cpu', '--runs', '1'], env=env, timeout=900)
+            whisper_report = json.loads(whisper.read_text(encoding='utf-8'))
+            assert whisper_report['ok'] and whisper_report['runs'][0]['detected_speakers'] is None
             env.pop('YOHO_RESIDENT_ENGINE')
             env.pop('YOHO_RESIDENT_CHECK_SWITCH')
             probe = run([sys.executable, '-c', 'import torch; print(torch.backends.mps.is_available())'],
@@ -177,7 +182,7 @@ def verify(image):
                 'ad_hoc_signature_valid': True, 'physical_m2_tested': False,
                 'frozen_mps': 'passed' if mps_available else 'unavailable_on_runner',
                 'frozen_mlx': 'passed', 'model_switch_prepared': True,
-                'frozen_mlx_resume': 'passed',
+                'frozen_mlx_resume': 'passed', 'faster_whisper_transcript_only': True,
                 'whisper_metal': os.environ.get('YOHO_MAC_WHISPER_METAL') == '1',
             }, indent=2), encoding='utf-8')
         finally:

@@ -52,7 +52,7 @@ def test_transcription_menu_follows_work_state(tmp_path, monkeypatch):
         assert not pane.workspace.new_button.isVisible()
         assert pane.new_work_action.isVisible() and pane.new_work_action.isEnabled()
         assert pane.start_action.text() == "전사 시작"
-        assert not pane.speaker_action.isVisible() and not pane.resume_action.isVisible()
+        assert not pane.resume_action.isVisible()
         assert not pane.transcribe_btn.isVisible() and pane.progress_box.isHidden()
         assert QFontInfo(pane.editor_heading.font()).family() == FONT_FAMILY
         menu = pane.transcription_menu
@@ -80,7 +80,8 @@ def test_transcription_menu_follows_work_state(tmp_path, monkeypatch):
         wait(app, lambda: bool(shown))
         assert shown == [(True, 3, True, 4)] and not menu.isVisible() and pane.worker is None
 
-        pane.doc.resume_data = {"signature": {"engine": "moss"}, "complete": False}
+        pane.doc.resume_data = {"signature": {"engine": "moss", "format": 2}, "complete": False,
+                                "windows": [[0, 20], [20, 40]], "completed": [0]}
         pane.update_editor_header()
         assert pane.resume_action.isVisible() and pane.start_action.text() == "처음부터 전사…"
         questions = []
@@ -93,7 +94,7 @@ def test_transcription_menu_follows_work_state(tmp_path, monkeypatch):
         assert preview.open_saved(completed)
         pane = preview.active
         wait(app, lambda: pane.connected)
-        assert pane.start_action.text() == "처음부터 전사…" and pane.speaker_action.isVisible()
+        assert pane.start_action.text() == "처음부터 전사…"
         assert not pane.resume_action.isVisible() and pane.progress_box.isHidden()
         original = pane.workspace.path
         pane.new_work_action.trigger()

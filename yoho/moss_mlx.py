@@ -48,7 +48,7 @@ def prepare_model(report=lambda *_: None):
     return cached_model((KEY, MODEL_REVISION), load)
 
 
-def decode(model, samples, prompt, cancel=None, limit=4096):
+def decode(model, samples, prompt, cancel=None, limit=4096, *, draft=None):
     from .engine import check_cancel
     from .transcription_recovery import WindowOutputError
 
@@ -59,19 +59,19 @@ def decode(model, samples, prompt, cancel=None, limit=4096):
             if cancel is not None:
                 check_cancel(cancel)
             tokens.append(int(token))
+            if draft is not None and draft.due():
+                draft(model._tokenizer.decode(tokens, skip_special_tokens=True))
     finally:
         with_tokens.close()
-    if limit == 4096 and len(tokens) >= limit:
+    if cancel is not None and len(tokens) >= limit:
         raise WindowOutputError('정밀 분석 결과가 길이 제한에 도달했습니다.')
     return model._tokenizer.decode(tokens, skip_special_tokens=True)
 
 
 def warmup_model(report):
     import numpy as np
-    from faster_whisper.vad import get_vad_model
     from .moss import transcription_prompt
 
     model = prepare_model(report)
     report(-1, '첫 음성 연산을 준비하는 중…', 'mlx')
-    get_vad_model()
     decode(model, np.zeros(16000, dtype=np.float32), transcription_prompt('ko', 2), limit=2)

@@ -13,10 +13,6 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent
 TORCH = '2.11.0'
-SPEAKER_CUDA_WHEEL = 'sherpa_onnx-2.0.1+cuda12.cudnn9-cp313-cp313-win_amd64.whl'
-SPEAKER_CUDA_SHA = '21b5bd9166b225f6e8209451fba6d058ff5a74220bb09b992a214a6742a000bc'
-SPEAKER_CUDA_LIBS = ('_sherpa_onnx.cp313-win_amd64.pyd', 'onnxruntime.dll',
-                     'onnxruntime_providers_cuda.dll', 'onnxruntime_providers_shared.dll')
 INNO_URL = 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe'
 INNO_SHA = '8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0'
 
@@ -123,7 +119,7 @@ def model_valid(component):
 
 def ensure_models(python, expressions=False):
     lock = json.loads((ROOT / 'models.lock.json').read_text(encoding='utf-8'))
-    keys = ['turbo', 'diarization', 'moss'] + (['sensevoice', 'qwen3'] if expressions else [])
+    keys = ['turbo', 'moss'] + (['sensevoice', 'qwen3'] if expressions else [])
     if sys.platform == 'darwin' and platform.machine() == 'arm64':
         keys.append('moss-mlx')
     prepared = set()
@@ -143,23 +139,6 @@ def ensure_models(python, expressions=False):
         (ROOT / component['directory'] / 'manifest.json').write_text(
             json.dumps(component['manifest'], indent=2), encoding='utf-8')
     print('All selected model SHA-256 checks passed.', flush=True)
-
-
-def ensure_speaker_cuda():
-    base = 'https://huggingface.co/csukuangfj2/sherpa-onnx-wheels/resolve/main/cuda/2.0.1/'
-    wheel = download(base + SPEAKER_CUDA_WHEEL, ROOT / '.tools/downloads' / SPEAKER_CUDA_WHEEL, SPEAKER_CUDA_SHA)
-    destination = ROOT / 'models/speaker-cuda'
-    destination.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(wheel) as package:
-        paths = {name: 'sherpa_onnx/lib/' + name for name in SPEAKER_CUDA_LIBS}
-        paths['SHERPA-ONNX-LICENSE'] = next(name for name in package.namelist() if name.endswith('/licenses/LICENSE'))
-        for name, path in paths.items():
-            target = destination / name
-            data = package.read(path)
-            if not target.is_file() or sha(target) != hashlib.sha256(data).hexdigest():
-                temporary = target.with_suffix(target.suffix + '.partial')
-                temporary.write_bytes(data)
-                os.replace(temporary, target)
 
 
 def ensure_inno():
@@ -182,8 +161,6 @@ def build(python, args):
     run([python, '-m', 'pytest', '-q'])
     env = online_environment()
     env.update(YOHO_CORE_ONLY='1', YOHO_BUILD_MODEL_ROOT=str(ROOT / 'models'))
-    if args.backend == 'nvidia':
-        env['YOHO_BUILD_SPEAKER_CUDA'] = '1'
     stage = ROOT / 'dist' / args.backend
     run([python, '-m', 'PyInstaller', '--noconfirm', '--workpath', ROOT / 'build' / args.backend,
          '--distpath', stage, ROOT / 'YOHO.spec'], env)
@@ -265,8 +242,6 @@ def main():
         run([python, '-m', 'pytest', '-q'])
         return
     ensure_models(python, args.expressions)
-    if args.backend == 'nvidia':
-        ensure_speaker_cuda()
     if args.command == 'run':
         run([python, ROOT / 'run_yoho.py'], hide=False)
     elif args.command == 'build':

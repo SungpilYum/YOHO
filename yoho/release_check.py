@@ -25,7 +25,8 @@ def exercise(audio, report):
     w.workspace.create_work(w.doc);w.set_doc();w.show()
     path=Path(str(w.workspace.path)+'.progress.json')
     key = os.environ.get('YOHO_RELEASE_SMOKE_ENGINE', 'moss')
-    base=dict(audio=str(audio.resolve()),key=key,language='en',num_speakers=2,hotwords='',expressions=False)
+    base=dict(audio=str(audio.resolve()),key=key,language='en',num_speakers=2,hotwords='',expressions=False,
+              memory_policy='stable',window_limit=32)
     errors=[];seen=[];edited_id=None
     phases=[];resumed_progress=None
     def execute(resume=None,kill=False):
@@ -40,7 +41,7 @@ def exercise(audio, report):
         def partial(doc):
             nonlocal edited_id
             w.apply_partial(doc);seen.append(len(doc.segments))
-            if kill and edited_id is None and doc.segments:
+            if kill and edited_id is None and doc.segments and doc.resume_data.get('completed'):
                 edited_id=doc.segments[0].id
                 w.table.item(0,3).setText('사용자가 이미 고친 대화')
                 assert w.workspace.flush()
@@ -59,7 +60,7 @@ def exercise(audio, report):
     errors.clear();execute(deepcopy(w.doc))
     assert not errors and w.doc.resume_data['complete']
     assert resumed_progress and w.progress.value() == w.speaker_meter.value() == 100
-    assert phases and all(value < 100 for stage, _, _, value in phases if stage == 'analyze')
+    assert not phases
     assert '예상' not in w.timing_caption.text()
     corrected=next(s for s in w.doc.segments if s.id==edited_id)
     assert corrected.text=='사용자가 이미 고친 대화' and corrected.versions['text']['ai']

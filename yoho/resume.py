@@ -3,14 +3,27 @@ from copy import deepcopy
 from .workspace import fingerprint
 
 
-def signature(audio,key,language,count,hotwords):
+def signature(audio,key,language,count,hotwords,*,memory_policy=None):
     from .engine import MODEL_REVISION as whisper
     from .moss import MODEL_REVISION as moss
     from .moss_mlx import MODEL_REVISION as mlx
     revisions = {'moss': moss, 'moss-mlx': mlx, 'turbo': whisper}
-    return {'format':1,'audio_sha256':fingerprint(audio).digest,'engine':key,
+    value = {'format':1,'audio_sha256':fingerprint(audio).digest,'engine':key,
         'revision':revisions[key],'language':language or '',
         'speakers':count,'hotwords':hotwords}
+    if memory_policy is not None:
+        value.update(format=2, memory_policy=memory_policy)
+    return value
+
+
+def can_continue(data):
+    spec = data.get('signature', {})
+    if spec.get('format') != 2 or data.get('complete'):
+        return False
+    if spec.get('engine') == 'turbo':
+        return True
+    # A whole-recording MOSS generation cannot restore its decoder state.
+    return bool(data.get('completed')) and bool(data.get('windows'))
 
 
 def prepare(doc, signature_value, resume):
@@ -40,11 +53,15 @@ def recover_progress(doc,path,identity):
     if signature_value.get('audio_sha256')!=identity.digest:raise ValueError('전사 복구본과 음성이 다릅니다.')
     if latest.resume_data.get('until',0)<doc.resume_data.get('until',0):return doc
     # An equally advanced GUI save has newer manual selections; don't replace it.
-    if latest.resume_data.get('until',0)==doc.resume_data.get('until',0) and len(latest.segments)<=len(doc.segments):return doc
+    if (latest.resume_data.get('until',0)==doc.resume_data.get('until',0) and len(latest.segments)<=len(doc.segments)
+            and not (latest.resume_data.get('complete') and not doc.resume_data.get('complete'))):return doc
     from .revisions import merge
     id_map=doc.resume_data.get('revision_id_map',{})
     for segment in latest.segments:segment.id=id_map.get(segment.id,segment.id)
-    if id_map:latest.resume_data['revision_id_map']=id_map
+    if id_map:
+        latest.resume_data['revision_id_map']=id_map
+        if 'draft_ids' in latest.resume_data:
+            latest.resume_data['draft_ids']=[id_map.get(key,key) for key in latest.resume_data['draft_ids']]
     old={s.id:s for s in doc.segments}
     for segment in latest.segments:
         if segment.id in old:merge(segment,old[segment.id])

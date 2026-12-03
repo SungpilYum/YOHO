@@ -25,10 +25,18 @@ class SettingsDialog(QDialog):
             self.engine.addItem('통합 · MOSS 호환 모드', 'moss')
         else:
             self.engine.addItem('통합 · MOSS (음성·화자 함께 분석)', 'moss')
-        self.engine.addItem("빠르게 · Whisper turbo", "turbo")
+        self.engine.addItem('faster-whisper · 전사만', 'turbo')
         self.engine.setCurrentIndex(self.engine.findData(preferences.engine))
         if not light:
             form.addRow("분석 방식", self.engine)
+        self.memory_policy = QComboBox()
+        self.memory_policy.addItem('안정 우선', 'stable')
+        self.memory_policy.addItem('메모리 최대 활용', 'maximum')
+        self.memory_policy.setCurrentIndex(self.memory_policy.findData(preferences.memory_policy))
+        self.engine.currentIndexChanged.connect(lambda: self.memory_policy.setEnabled(self.engine.currentData() != 'turbo'))
+        self.memory_policy.setEnabled(preferences.engine != 'turbo')
+        if not light:
+            form.addRow('MOSS 메모리 사용', self.memory_policy)
         self.language = QComboBox()
         for label, code in [("한국어", "ko"), ("영어", "en"), ("자동", "")]:
             self.language.addItem(label, code)
@@ -49,15 +57,6 @@ class SettingsDialog(QDialog):
         reset=QPushButton('글자색 기본값 복원');reset.clicked.connect(self.reset_colors);form.addRow(reset)
         self.refresh_colors()
         layout.addLayout(form)
-        self.expressions = QCheckBox("음성·대화 맥락으로 비언어 추정 (추가 시간 필요)")
-        self.expressions.setChecked(preferences.expressions)
-        if not light:
-            from .expressions import ready
-            if not ready():
-                self.expressions.setChecked(False)
-                self.expressions.setEnabled(False)
-                self.expressions.setText('AI 비언어 추정 · 확장팩 필요 (수동 편집은 사용 가능)')
-            layout.addWidget(self.expressions)
         self.filler_parentheses = QCheckBox("추임새를 괄호로 표시 (아), (음)")
         self.filler_parentheses.setChecked(preferences.filler_parentheses)
         layout.addWidget(self.filler_parentheses)
@@ -67,7 +66,7 @@ class SettingsDialog(QDialog):
         if not light:
             layout.addWidget(QLabel("고유명사·전문 용어 (선택)"))
             layout.addWidget(self.hotwords)
-            note = QLabel("통합 모드는 더 많은 메모리와 시간이 필요합니다. 두 방식 모두 PC 안에서 실행합니다. 인식 결과와 화자 구분은 원음을 들으며 확인하세요.")
+            note = QLabel('MOSS는 대사와 화자를 함께 구분합니다. faster-whisper는 대사와 시간만 기록합니다.')
             note.setWordWrap(True)
             layout.addWidget(note)
         self.open_project_btn = QPushButton("저장한 작업 열기…")
@@ -93,9 +92,9 @@ class SettingsDialog(QDialog):
         self.colors={name:getattr(defaults,name) for name in self.colors};self.refresh_colors()
 
     def value(self):
-        return Preferences(engine=self.engine.currentData(), language=self.language.currentData(),
+        return Preferences(engine=self.engine.currentData(), memory_policy=self.memory_policy.currentData(), language=self.language.currentData(),
             hotwords=self.hotwords.toPlainText().strip()[:2000], playback_rate=self.rate.currentData(),
-            expressions=self.expressions.isChecked(), filler_parentheses=self.filler_parentheses.isChecked(),
+            expressions=False, filler_parentheses=self.filler_parentheses.isChecked(),
             transcript_font_px=self.transcript_font_px, layout_density=self.layout_density,
             theme=self.theme.currentData(), **self.colors)
 

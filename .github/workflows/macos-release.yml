@@ -5,7 +5,7 @@ on:
       release_tag:
         description: Existing Mac release tag pointing to this commit
         required: true
-        default: v0.11.1-macos.1
+        default: v0.12.0-macos
       draft_release:
         description: Keep the verified package in a draft GitHub release
         type: boolean
@@ -86,7 +86,7 @@ jobs:
         if: ${{ !inputs.whisper_profile_only }}
         shell: bash
         run: |
-          .yoho-env/cpu/bin/python scripts/macos_release.py verify dist/releases-macos/YOHO-0.11.1-macOS-AppleSilicon.dmg
+          .yoho-env/cpu/bin/python scripts/macos_release.py verify dist/releases-macos/YOHO-0.12.0-macOS-AppleSilicon.dmg
       - name: Retain small test reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -106,6 +106,7 @@ jobs:
           cp build/verification/macos/moss-mlx-en.json dist/releases-macos/MOSS-MLX-EN.json
           cp build/verification/macos/moss-mlx-ko.json dist/releases-macos/MOSS-MLX-KO.json
           cp build/verification/macos/resume-mlx.json dist/releases-macos/MOSS-MLX-RESUME.json
+          cp build/verification/macos/whisper-transcript-only.json dist/releases-macos/WHISPER-TRANSCRIPT-ONLY.json
           if [ -f build/verification/macos/mps-benchmark.json ]; then
             cp build/verification/macos/mps-benchmark.json dist/releases-macos/MPS-BENCHMARK.json
           fi
@@ -116,4 +117,4 @@ jobs:
           if [ "$DRAFT_RELEASE" = true ]; then
             flags+=(--draft)
           fi
-          gh release create "$RELEASE_TAG" dist/releases-macos/* --verify-tag --prerelease --latest=false "${flags[@]}" --title "YOHO 0.11.1 · Mac Apple Silicon" --notes-file docs/INSTALL-MACOS.md
+          gh release create "$RELEASE_TAG" dist/releases-macos/* --verify-tag --prerelease --latest=false "${flags[@]}" --title "YOHO 0.12.0 · Mac Apple Silicon" --notes-file docs/INSTALL-MACOS.md

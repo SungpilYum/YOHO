@@ -13,6 +13,7 @@ def default_engine():
 @dataclass
 class Preferences:
     engine: str = field(default_factory=default_engine)
+    memory_policy: str = 'stable'
     language: str = "ko"
     hotwords: str = ""
     playback_rate: float = 1.0
@@ -54,6 +55,8 @@ class Preferences:
                 p.transcript_font_px = 16
             if p.layout_density not in ('standard', 'compact'):
                 p.layout_density = 'standard'
+            if p.memory_policy not in ('stable', 'maximum'):
+                p.memory_policy = 'stable'
             return p
         except (OSError, ValueError, TypeError):
             return cls()

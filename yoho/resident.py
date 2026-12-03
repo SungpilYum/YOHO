@@ -1,7 +1,5 @@
 """Keep one isolated inference process alive across sequential GUI jobs."""
 import multiprocessing as mp
-import os
-import sys
 from queue import Empty
 
 from PySide6.QtCore import QThread, Signal
@@ -38,81 +36,42 @@ def prepare_engine(key, report):
 
 def serve(commands, events, cancel, shutdown, read_ack):
     from .runtime import cache_stats, release_audio
-    from .speaker_process import SpeakerSession, close_speaker_worker
-    from .speaker_update import child as update_speakers
     from .transcription_process import configure_child, transcribe_job
 
     configure_child()
-    prepared_speakers = None
     prepared_key = None
     prepared_device = None
 
-    def prepare_speakers(device):
-        nonlocal prepared_speakers
-        # Windows bundles CUDA; the Apple Silicon build uses Core ML for ONNX
-        # speaker models and Metal for MOSS.
-        provider = {'cuda': 'cuda', 'mps': 'coreml', 'mlx': 'coreml'}.get(device, 'cpu')
-        if provider == 'cuda' and sys.platform != 'win32':
-            provider = 'cpu'
-        os.environ['YOHO_SPEAKER_PROVIDER'] = provider
-        with SpeakerSession(cancel) as session:
-            prepared_speakers = session.submit(None, 2).result()
-
-    try:
-        while not shutdown.is_set():
+    while not shutdown.is_set():
+        try:
+            command, data = commands.get(timeout=.2)
+        except Empty:
+            continue
+        if command == 'prepare':
             try:
-                command, data = commands.get(timeout=.2)
-            except Empty:
-                continue
-            if command == 'prepare':
-                try:
-                    if sys.platform == 'darwin' and prepared_key not in (None, data):
-                        from .runtime import clear_models
-                        clear_models()
-                        if prepared_key == 'moss-mlx':
-                            from mlx.core import clear_cache
-                            clear_cache()
-                    prepared_key = None
-                    device = prepare_engine(data, lambda value, label, target='':
-                                            events.put(('stage', (value, label, target))))
-                    if prepared_speakers is None:
-                        events.put(('stage', (96, '화자 구분 모델을 준비하는 중…', device)))
-                        if data == 'turbo' and device == 'cpu':
-                            from .runtime import device_spec
-                            prepare_speakers(device_spec()[0])
-                        else:
-                            prepare_speakers(device)
-                    prepared_key, prepared_device = data, device
-                    events.put(('ready', {'pid': os.getpid(), 'device': device, 'key': data,
-                                         'speaker_device': prepared_speakers,
-                                         'model_loads': sum(cache_stats().values())}))
-                except Exception as error:
-                    events.put(('error', f'{type(error).__name__}: {error}'))
-            elif command == 'transcribe':
-                config, checkpoint = data
-                try:
-                    if prepared_speakers is None:
-                        from .runtime import device_spec
-                        prepare_speakers(device_spec()[0])
-                    transcribe_job(config, events, cancel, checkpoint, read_ack=read_ack, report_cache=True,
-                                   prepared_device=prepared_device if config['key'] == prepared_key else None)
-                except Exception as error:
-                    events.put(('error', f'화자 모델을 준비하지 못했습니다: {error} · 저장된 구간은 유지됩니다.'))
-                finally:
-                    release_audio()
-            elif command == 'speakers':
-                config, checkpoint = data
-                try:
-                    if prepared_speakers is None:
-                        from .runtime import device_spec
-                        prepare_speakers(device_spec()[0])
-                    update_speakers(config, events, cancel, checkpoint, resident=True)
-                except Exception as error:
-                    events.put(('error', f'화자 모델을 준비하지 못했습니다: {error} · 저장된 구간은 유지됩니다.'))
-                finally:
-                    release_audio()
-    finally:
-        close_speaker_worker()
+                if prepared_key not in (None, data):
+                    from .runtime import clear_models
+                    clear_models()
+                    if prepared_key == 'moss-mlx':
+                        from mlx.core import clear_cache
+                        clear_cache()
+                prepared_key = None
+                device = prepare_engine(data, lambda value, label, target='':
+                                        events.put(('stage', (value, label, target))))
+                prepared_key, prepared_device = data, device
+                events.put(('ready', {'pid': mp.current_process().pid, 'device': device, 'key': data,
+                                     'model_loads': sum(cache_stats().values())}))
+            except Exception as error:
+                events.put(('error', f'{type(error).__name__}: {error}'))
+        elif command == 'transcribe':
+            config, checkpoint = data
+            try:
+                transcribe_job(config, events, cancel, checkpoint, read_ack=read_ack, report_cache=True,
+                               prepared_device=prepared_device if config['key'] == prepared_key else None)
+            finally:
+                release_audio()
+        else:
+            events.put(('error', '별도 화자 모델을 사용하지 않습니다. MOSS에서 전사와 화자 구분을 함께 실행하세요.'))
 
 
 class ResidentService:

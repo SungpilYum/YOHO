@@ -1,0 +1,262 @@
+"""One MOSS context per recording, with memory-backed recovery and local IDs."""
+from dataclasses import replace
+from difflib import SequenceMatcher
+import re
+from time import monotonic, perf_counter
+from uuid import NAMESPACE_URL, uuid5
+
+from .domain import Transcript
+from .moss_memory import (MIN_WINDOW_SECONDS, available_bytes, estimate_window, generation_budget,
+                          out_of_memory, overlap_length, plan_windows, release_scratch)
+from .transcription_recovery import WindowOutputError
+
+
+UNKNOWN = '화자 확인 필요'
+
+
+class DraftOutput:
+    def __init__(self, emit):
+        self.emit = emit
+        self.last = monotonic()
+
+    def due(self):
+        return monotonic() - self.last >= 4
+
+    def __call__(self, text):
+        self.last = monotonic()
+        self.emit(text)
+
+
+def comparable(text):
+    return re.sub(r'[^\w]+', '', text.casefold())
+
+
+def same_utterance(left, right):
+    common = min(left.end, right.end) - max(left.start, right.start)
+    shortest = min(left.end - left.start, right.end - right.start)
+    if common < .35 or shortest <= 0 or common / shortest < .7:
+        return False
+    first, second = comparable(left.text), comparable(right.text)
+    return min(len(first), len(second)) >= 5 and SequenceMatcher(None, first, second, autojunk=False).ratio() >= .92
+
+
+def merge_window(parts, existing, start, recording_id, block=0):
+    from .diarization import speaker_label
+
+    by_raw = {}
+    by_global = {}
+    boundary = [row for row in existing if row.end > start - 30]
+    matches = []
+    for index, row in enumerate(parts):
+        matched = [old for old in boundary if same_utterance(row, old)]
+        matches.append(bool(matched))
+        labels = {old.speaker for old in matched if re.fullmatch('[A-Z]+', old.speaker)}
+        if len(labels) == 1 and row.speaker != '미지정':
+            label = next(iter(labels))
+            by_raw.setdefault(row.speaker, set()).add(label)
+            by_global.setdefault(label, set()).add(row.speaker)
+    raw_labels = dict.fromkeys(row.speaker for row in parts if row.speaker != '미지정')
+    if existing:
+        mapping = {raw: label for raw, labels in by_raw.items() if len(labels) == 1
+                   for label in labels if len(by_global[label]) == 1}
+        for index, raw in enumerate(raw_labels):
+            mapping.setdefault(raw, f'확인 · {block + 1}{speaker_label(index)}')
+    else:
+        mapping = {raw: speaker_label(index) for index, raw in enumerate(raw_labels)}
+    merged = []
+    for index, row in enumerate(parts):
+        if matches[index] or row.end <= start:
+            continue
+        # Keep IDs stable when a private partial write becomes a completed block.
+        row_id = uuid5(NAMESPACE_URL, f'{recording_id}/{start:.6f}/{row.start:.3f}/{index}').hex
+        merged.append(replace(row, id=row_id, speaker=mapping.get(row.speaker, UNKNOWN)))
+    return merged
+
+
+def decode_torch(model, tokenizer, processor, samples, prompt, cancel, limit, draft, device, dtype, profile):
+    import torch
+    from transformers import StoppingCriteria, StoppingCriteriaList
+    from .engine import check_cancel
+    from .runtime import accelerator_call, move_inputs
+
+    class Stop(StoppingCriteria):
+        def __call__(self, input_ids, scores, **kwargs):
+            return cancel.is_set()
+
+    class Stream:
+        def __init__(self):
+            self.prompt_seen = False
+            self.tokens = []
+
+        def put(self, value):
+            if not self.prompt_seen:
+                self.prompt_seen = True
+                return
+            self.tokens.extend(value.reshape(-1).tolist())
+            if draft.due():
+                draft(tokenizer.decode(self.tokens, skip_special_tokens=True))
+
+        def end(self):
+            pass
+
+    messages = [{'role': 'user', 'content': [{'type': 'audio', 'audio': 'local'},
+                                              {'type': 'text', 'text': prompt}]}]
+    rendered = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+    started = perf_counter()
+    prepared = processor(text=rendered, audio=[samples], max_length=131072, return_tensors='pt')
+    profile('model_inputs', perf_counter() - started)
+    streamer = Stream()
+    started = perf_counter()
+    with accelerator_call(device), torch.inference_mode():
+        inputs = move_inputs(prepared, device, dtype)
+        output = model.generate(**inputs, max_new_tokens=limit, do_sample=False, streamer=streamer,
+                                stopping_criteria=StoppingCriteriaList([Stop()]))
+        generated = output[0, inputs['input_ids'].shape[1]:].cpu()
+    profile('asr_decode', perf_counter() - started)
+    check_cancel(cancel)
+    if len(generated) >= limit:
+        raise WindowOutputError('MOSS 결과가 길이 제한에 도달했습니다.')
+    return tokenizer.decode(generated, skip_special_tokens=True)
+
+
+def audible_tail(samples, last_end):
+    """Flag sustained audio after the last transcript row, including early EOS."""
+    import numpy as np
+
+    seconds = len(samples) / 16000
+    tail_start = round((last_end + 6) * 16000)
+    tail_seconds = (len(samples) - tail_start) // 16000
+    if tail_seconds < 3 or seconds - last_end < 8:
+        return False
+    frame = samples[tail_start:tail_start + tail_seconds * 16000].reshape((-1, 16000))
+    peak = float(np.max(np.abs(samples[::8])))
+    if peak <= 1e-6:
+        return False
+    audible = np.sqrt(np.mean(frame * frame, axis=1)) > max(.0005, peak * .025)
+    return int(np.count_nonzero(audible)) >= max(3, round(tail_seconds * .15))
+
+
+def transcribe_moss(audio, language, count, hotwords, status, progress, cancel, partial,
+                    resume, execution, profile, key, memory_policy, window_limit=None):
+    import numpy as np
+    from . import moss, moss_mlx
+    from .engine import check_cancel
+    from .resume import prepare, signature
+    from .runtime import device_spec, load_audio
+    from .transcription_language import looks_like_english_only
+
+    check_cancel(cancel)
+    started = perf_counter()
+    samples = load_audio(audio)
+    duration = len(samples) / 16000
+    profile('audio_decode', perf_counter() - started)
+    started = perf_counter()
+    if key == moss_mlx.KEY:
+        device, cache_bytes = 'mlx', 2
+        model = moss_mlx.prepare_model()
+        identity = f'{moss_mlx.MODEL_REPO}@{moss_mlx.MODEL_REVISION}'
+
+        def decode(chunk, prompt, limit, draft):
+            started = perf_counter()
+            result = moss_mlx.decode(model, chunk, prompt, cancel, limit, draft=draft)
+            profile('asr_decode', perf_counter() - started)
+            return result
+    else:
+        device, dtype = device_spec()
+        cache_bytes = 4 if device == 'cpu' else 2
+        model, tokenizer, processor = moss.prepare_model(device, dtype)
+        identity = f'{moss.MODEL_REPO}@{moss.MODEL_REVISION}'
+
+        def decode(chunk, prompt, limit, draft):
+            return decode_torch(model, tokenizer, processor, chunk, prompt, cancel, limit, draft, device, dtype, profile)
+
+    profile('model_prepare', perf_counter() - started)
+    execution('asr', key, device)
+    settings = signature(audio, key, language, count, hotwords, memory_policy=memory_policy)
+    doc = prepare(Transcript(str(audio.resolve()), model=identity, language=language or 'auto',
+                             speaker_mode='auto' if count is None else 'fixed', requested_speakers=count,
+                             diarization_model='MOSS', processing_state='transcribing'), settings, resume)
+    data = doc.resume_data
+    if resume:
+        draft_ids = set(data.pop('draft_ids', ()))
+        doc.segments = [row for row in doc.segments if row.id not in draft_ids]
+    data['duration'] = duration
+    free = available_bytes(device)
+    maximum = estimate_window(free, cache_bytes, memory_policy)
+    if window_limit is not None:
+        maximum = min(maximum, window_limit)
+    windows = data['windows'] if resume else plan_windows(duration, maximum)
+    data['windows'] = windows
+    if len(windows) > 1:
+        status(f'메모리에 맞춰 녹음을 {len(windows)}개 구간으로 처리합니다.')
+    partial(doc)
+    index = len(data['completed'])
+    while index < len(windows):
+        check_cancel(cancel)
+        start, end = windows[index]
+        read_start = max(0., start - overlap_length(end - start)) if index else start
+        chunk = samples[round(read_start * 16000):round(end * 16000)]
+
+        def parse(raw):
+            parts = moss.parse_output(raw, len(chunk) / 16000)
+            for row in parts:
+                row.start += read_start
+                row.end += read_start
+            return parts
+
+        def save_draft(raw):
+            parts = parse(raw)
+            if not parts or language == 'ko' and looks_like_english_only(parts):
+                return
+            staged = merge_window(parts, doc.segments, start, settings['audio_sha256'], index)
+            if staged:
+                until = max(row.end for row in staged)
+                partial(replace(doc, segments=[*doc.segments, *staged], resume_data={
+                    **data, 'draft_ids': [row.id for row in staged], 'until': until}))
+
+        limit = generation_budget(len(chunk) / 16000)
+        if limit < 512:
+            raise WindowOutputError('MOSS 결과를 생성할 문맥 공간이 부족합니다.')
+        draft = DraftOutput(save_draft)
+        if chunk.size == 0 or float(np.max(np.abs(chunk[::8]))) <= 1e-6:
+            parts = []
+        else:
+            exhausted = False
+            try:
+                raw = decode(chunk, moss.transcription_prompt(language, count, hotwords), limit, draft)
+                parts = parse(raw)
+                last_end = max((row.end - read_start for row in parts), default=0.)
+                repair_language = language == 'ko' and looks_like_english_only(parts)
+                if repair_language or not parts or audible_tail(chunk, last_end):
+                    save_draft(raw)
+                    raw = decode(chunk, moss.transcription_prompt(language, count, hotwords,
+                                 repair=repair_language, complete=True), limit, draft)
+                    parts = parse(raw)
+                    if language == 'ko' and looks_like_english_only(parts):
+                        raise WindowOutputError('MOSS에서 한국어 전사 결과를 확인하지 못했습니다.')
+                last_end = max((row.end - read_start for row in parts), default=0.)
+                if not parts or audible_tail(chunk, last_end):
+                    save_draft(raw)
+                    raise WindowOutputError('MOSS 결과가 음성 구간을 모두 포함하는지 확인하지 못했습니다.')
+            except (MemoryError, RuntimeError) as error:
+                if not out_of_memory(error) or end - start < 2 * MIN_WINDOW_SECONDS:
+                    raise
+                exhausted = True
+            if exhausted:
+                release_scratch(device)
+                midpoint = (start + end) / 2
+                windows[index:index + 1] = [[start, midpoint], [midpoint, end]]
+                status(f'메모리 부족으로 남은 녹음을 더 작은 구간으로 처리합니다. 전체 {len(windows)}개 구간')
+                continue
+        doc.segments.extend(merge_window(parts, doc.segments, start, settings['audio_sha256'], index))
+        data['completed'].append(index)
+        data['until'] = end
+        doc.detected_speakers = len({row.speaker for row in doc.segments if re.fullmatch('[A-Z]+', row.speaker)})
+        partial(doc)
+        progress(min(99, round(end * 100 / duration)))
+        index += 1
+    doc.segments.sort(key=lambda row: row.start)
+    doc.processing_state = 'complete'
+    data['complete'] = True
+    progress(100)
+    return doc
