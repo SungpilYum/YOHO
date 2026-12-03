@@ -6,6 +6,10 @@ on:
         description: Existing Mac release tag pointing to this commit
         required: true
         default: v0.11.0-macos.5
+      draft_release:
+        description: Keep the verified package in a draft GitHub release
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -66,10 +70,15 @@ jobs:
       - name: Publish verified Mac preview
         env:
           GH_TOKEN: ${{ github.token }}
+          DRAFT_RELEASE: ${{ inputs.draft_release }}
         shell: bash
         run: |
           cp build/verification/macos/distribution.json dist/releases-macos/VALIDATION-MACOS.json
           if [ -f build/verification/macos/mps-benchmark.json ]; then
             cp build/verification/macos/mps-benchmark.json dist/releases-macos/MPS-BENCHMARK.json
           fi
-          gh release create "$RELEASE_TAG" dist/releases-macos/* --verify-tag --prerelease --latest=false --title "YOHO 0.11.0 · Mac Apple Silicon Metal 미리보기" --notes-file docs/INSTALL-MACOS.md
+          flags=()
+          if [ "$DRAFT_RELEASE" = true ]; then
+            flags+=(--draft)
+          fi
+          gh release create "$RELEASE_TAG" dist/releases-macos/* --verify-tag --prerelease --latest=false "${flags[@]}" --title "YOHO 0.11.0 · Mac Apple Silicon" --notes-file docs/INSTALL-MACOS.md

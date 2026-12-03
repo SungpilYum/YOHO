@@ -68,7 +68,7 @@ def test_export_names_are_stable_and_all_formats_preserve_them(tmp_path):
 def test_export_options_and_settings_live_in_dialogs():
     app = QApplication.instance() or QApplication([])
     d=ExportDialog()
-    assert [d.format.itemData(i) for i in range(d.format.count())] == ["txt","counseling","srt","csv","project"]
+    assert [d.format.itemData(i) for i in range(d.format.count())] == ["counseling","yoho","txt","srt","csv","project"]
     d.format.setCurrentIndex(d.format.findData('counseling'))
     assert d.timestamps.isEnabled() and not d.speakers.isEnabled()
     assert d.merge_consecutive.isChecked() and d.number_speakers.isChecked()

@@ -45,7 +45,8 @@ def test_transcription_receives_auto_or_explicit_count(monkeypatch, tmp_path):
     received = []
     monkeypatch.setattr("yoho.app.engine.transcribe_session", lambda *args, **kwargs: received.append(kwargs["num_speakers"]))
     worker = SimpleNamespace(status=SimpleNamespace(emit=lambda _: None),
-        progress=SimpleNamespace(emit=lambda _: None), cancel=Event())
+        progress=SimpleNamespace(emit=lambda _: None), speaker_progress=SimpleNamespace(emit=lambda *_: None),
+        cancel=Event())
     monkeypatch.setattr(window, "launch", lambda action, handler: action(worker))
     window.speaker_mode.setCurrentIndex(0)
     window.start_transcription()

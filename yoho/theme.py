@@ -5,6 +5,7 @@ from PySide6.QtWidgets import QApplication, QStyledItemDelegate, QStyleOptionVie
 from . import ui_resources
 from .correction import CorrectionDelegate
 from .revisions import FIELDS, is_edited, visible_revision
+from .workbench_theme import FONT_FAMILY, register_fonts
 
 
 def dark(preferences=None):
@@ -30,6 +31,7 @@ SPEAKERS = [('E4F0E9','35684E'),('E8EEF7','42628D'),('EFE9F5','77598D'),('F6EBE3
 
 def apply_theme(preferences=None):
     app=QApplication.instance();app.setStyle('Fusion')
+    register_fonts()
     night=dark(preferences)
     palette=QPalette()
     for role,color in [(QPalette.ColorRole.Window,theme_color(preferences,'window')),
@@ -43,7 +45,7 @@ def apply_theme(preferences=None):
         (QPalette.ColorRole.HighlightedText,'#FFFFFF' if night else '#244E40'),
         (QPalette.ColorRole.PlaceholderText,'#ADB9C7' if night else '#838B82')]:palette.setColor(role,QColor(color))
     app.setPalette(palette)
-    css=STYLESHEET
+    css=STYLESHEET.replace("'Malgun Gothic'", f"'{FONT_FAMILY}','Malgun Gothic'")
     if night:
         import re
         colors={'#FFFFFF':'#20262E','#F7F5F0':'#171C23','#2D3832':'#e6edf3',
@@ -57,9 +59,61 @@ def apply_theme(preferences=None):
             '#F6F6F0':'#171C23','#C7D1C5':'#526171','#E2EEE5':'#344C44',
             '#9AB7A6':'#739C8B','#A8BCAE':'#637C72','#9EBEA8':'#637C72'}
         css=re.sub(r'#[0-9A-Fa-f]{6}',lambda m:colors.get(m[0],m[0]),css)
-        # Primary labels stay light after the general white-surface replacement.
-        css+=' QPushButton#primaryButton {color:#FFFFFF;} QToolButton {background:#29323D;color:#e6edf3;border:1px solid #637C72;border-radius:3px;}'
-    app.setStyleSheet(css);app.setProperty('yohoPaperTheme',True)
+    app.setStyleSheet(css + button_styles(night));app.setProperty('yohoPaperTheme',True)
+
+
+def set_button_role(button, role):
+    if button.objectName() != role:
+        button.setObjectName(role)
+        button.style().unpolish(button)
+        button.style().polish(button)
+        button.update()
+
+
+def button_styles(night):
+    # Each role defines its normal, hover, pressed, label and border colors.
+    if night:
+        neutral = ('#302822', '#403026', '#513526', '#F8E5D7', '#805C48')
+        secondary = ('#482E23', '#583526', '#683D28', '#FFDFC7', '#A86C46')
+        stop = ('#562C27', '#692F28', '#7A352D', '#FFE5DF', '#BC7566')
+        disabled_bg, disabled_text, disabled_border = '#302B29', '#ADA099', '#574D48'
+        focus, progress, speaker_progress = '#FFD083', '#FFA158', '#58C8B5'
+    else:
+        neutral = ('#FFFAF6', '#FFF0E4', '#F8DECD', '#4E291E', '#D9B9A8')
+        secondary = ('#FFE8D6', '#FFDEC3', '#FACAA5', '#6D2C16', '#D5966C')
+        stop = ('#FBE5DF', '#F9D8CF', '#F1C2B7', '#7F3027', '#C8897D')
+        disabled_bg, disabled_text, disabled_border = '#F3ECE7', '#77645A', '#DFD1C8'
+        focus, progress, speaker_progress = '#55230F', '#BD520F', '#187D73'
+    primary = (
+        'qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #B94B0A,stop:1 #A43C0B)',
+        '#A9400B', '#87300F', '#FFFFFF', '#96370B',
+    )
+    styles = [
+        'QPushButton {border-radius:9px;padding:8px 15px;min-height:20px;}',
+        'QToolButton {border-radius:5px;padding:0;}',
+        f'QProgressBar::chunk {{background:{progress};}}',
+        f'QProgressBar#speakerMeter::chunk {{background:{speaker_progress};}}',
+    ]
+    for selector, (base, hover, pressed, label, border) in (
+        ('QPushButton', neutral),
+        ('QToolButton', neutral),
+        ('QPushButton#primaryButton', primary),
+        ('QPushButton#secondaryButton', secondary),
+        ('QPushButton#stopButton', stop),
+    ):
+        styles.extend((
+            f'{selector} {{background:{base};color:{label};border:2px solid {border};}}',
+            f'{selector}:enabled:hover {{background:{hover};}}',
+            f'{selector}:enabled:pressed {{background:{pressed};}}',
+            f'{selector}:enabled:focus {{border-color:{focus};}}',
+            f'{selector}:disabled {{background:{disabled_bg};color:{disabled_text};border-color:{disabled_border};}}',
+        ))
+    styles.extend((
+        'QPushButton#primaryButton {font-weight:600;}',
+        'QPushButton:enabled:pressed {padding:9px 15px 7px;}',
+        'QToolButton:enabled:pressed {padding-top:1px;}',
+    ))
+    return '\n'.join(styles)
 
 
 STYLESHEET = """
@@ -72,14 +126,6 @@ STYLESHEET = """
     QListWidget#workList {background:#FFFFFF;border:1px solid #DEE2D7;border-radius:8px;padding:3px;outline:0;}
     QListWidget#workList::item {padding:5px 8px;color:#657267;font-size:12px;border-radius:4px;}
     QListWidget#workList::item:selected {background:#E7F1E9;color:#244E40;}
-    QPushButton {background:#FFFFFF;border:1px solid #D6DCD1;border-radius:8px;padding:8px 15px;min-height:20px;}
-    QPushButton:hover {background:#F0F5EF;border-color:#9AB7A6;}
-    QPushButton:pressed {background:#E2EEE5;}
-    QPushButton:focus {border:1px solid #247C73;}
-    QPushButton:disabled {background:#F0F0E9;color:#9A9F95;border-color:#E1E4DA;}
-    QPushButton#primaryButton {background:#247C73;color:#FFFFFF;border:1px solid #247C73;font-weight:600;}
-    QPushButton#primaryButton:hover {background:#1D6D65;}
-    QPushButton#primaryButton:disabled {background:#DEE8E0;color:#82978A;border-color:#DEE8E0;}
     QFrame#dropZone {border:1px dashed #A8BCAE;border-radius:14px;background:#FDFDF9;}
     QFrame#dropZone[compact="true"] {border:1px solid #DEE2D7;border-radius:10px;background:#FAFAF5;}
     QFrame#dropZone QLabel {background:transparent;border:0;}
@@ -100,7 +146,7 @@ STYLESHEET = """
     QTableWidget QLineEdit {border:1px solid #247C73;border-radius:3px;background:#FFFFFF;}
     QHeaderView::section {background:#F0F2EB;color:#5E6D61;font-size:12px;padding:10px 8px;border:0;border-bottom:1px solid #DEE2D7;}
     QProgressBar {border:0;background:#E4E9DF;border-radius:4px;min-height:12px;}
-    QProgressBar::chunk {background:#40998A;border-radius:4px;}
+    QProgressBar::chunk {border-radius:4px;}
     QSlider::groove:horizontal {height:5px;background:#DFE5DA;border-radius:2px;}
     QSlider::sub-page:horizontal {background:#6BA895;border-radius:2px;}
     QSlider::handle:horizontal {background:#247C73;width:14px;margin:-5px 0;border-radius:7px;}

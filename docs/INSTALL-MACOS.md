@@ -1,6 +1,6 @@
 # YOHO 0.11.0 · Mac Apple Silicon
 
-M1·M2·M3·M4 등 Apple Silicon Mac, macOS 14 Sonoma 이상을 대상으로 합니다. 기존 MOSS·Whisper·화자 구분 모델과 편집 기능을 포함합니다. 기본 **MOSS 전사는 Apple GPU의 Metal/MPS를 자동으로 사용**하고, 음성 구간 탐지와 별도 화자 분석은 CPU에서 실행합니다. MPS가 지원되지 않거나 복구 가능한 GPU 오류가 나면 CPU를 사용하며, 완료한 구간은 저장됩니다. 선택 AI 비언어 모델은 별도입니다.
+M1·M2·M3·M4 등 Apple Silicon Mac, macOS 14 Sonoma 이상을 대상으로 합니다. 기본 MOSS 전사 모델과 화자 구분 모델을 시작 화면에서 한 번 준비합니다. MPS가 사용 가능한 환경에서 MOSS는 Apple GPU의 Metal/MPS를 쓰고 화자 구분 모델은 Core ML로 실행합니다. Core ML은 연산을 GPU·Neural Engine·CPU에 배치합니다. MPS를 사용할 수 없는 환경은 CPU를 선택합니다. 완료한 구간은 저장되며 선택 AI 비언어 모델은 별도입니다.
 
 ## 다운로드와 설치
 
@@ -23,7 +23,7 @@ AI 글과 사용자 수정 글의 색, 라이트·다크 모드는 설정에서 
 
 ## 성능과 검증 범위
 
-변환 상태에 `GPU (Apple Metal)`이 나오면 MOSS가 Apple GPU를 사용 중입니다. `CPU` 또는 CPU로 이어서 처리한다는 문구가 나오면 CPU에서 계산합니다. 앱은 첫 구간 복구에 전체 화자 분석을 기다리지 않고 완료된 대사부터 표시합니다. 전체 화자 연결은 별도로 마무리합니다.
+변환 상태에 `GPU (Apple Metal)`이 나오면 MOSS가 Apple GPU를 사용 중입니다. 화자 구분은 시작 화면에서 준비한 모델을 계속 재사용합니다. 완료된 대사부터 표시하고 화자 연결은 별도로 마무리합니다.
 
 GitHub의 Apple Silicon macOS 환경에서 회귀 검사와 배포 앱의 오프라인 음성 변환·재생·편집·저장 복구를 검사한 뒤 배포합니다. CI에서 Metal GPU를 사용할 수 있는 경우 실제 MOSS GPU 변환도 검사합니다. 배포 페이지의 `VALIDATION-MACOS.json`에서 `frozen_mps` 결과를 확인할 수 있습니다. 실제 M2 기기에서의 속도는 아래 방식으로 비교할 수 있습니다.
 

@@ -1,9 +1,9 @@
 """Spreadsheet-like correction, restricted to speaker/content/expression cells."""
-from PySide6.QtCore import Qt, QEvent, QTimer, QPersistentModelIndex
+from PySide6.QtCore import Qt, QEvent, QTimer, QPersistentModelIndex, QRectF
 from shiboken6 import isValid
-from PySide6.QtGui import QTextCursor, QTextOption
+from PySide6.QtGui import QColor, QPainterPath, QRegion, QTextCursor, QTextOption
 from PySide6.QtWidgets import (QTableWidget, QStyledItemDelegate, QAbstractItemDelegate,
-    QPlainTextEdit, QComboBox, QApplication, QAbstractItemView)
+    QPlainTextEdit, QComboBox, QApplication, QAbstractItemView, QHeaderView)
 
 EDIT_COLUMNS = (2, 3, 4)
 
@@ -30,6 +30,8 @@ class CorrectionTextEdit(QPlainTextEdit):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.document().setDocumentMargin(0)
         self.setTabChangesFocus(False)
+        self.layout_anchor_y = None
+        self.layout_position_y = None
 
     # Keep saved UTF-16 cursor/selection positions compatible with earlier work files.
     def text(self):return self.toPlainText()
@@ -61,13 +63,49 @@ class CorrectionTextEdit(QPlainTextEdit):
         if callback is not None:callback()
 
 
+class CorrectionHeader(QHeaderView):
+    def __init__(self, table):
+        super().__init__(Qt.Orientation.Horizontal, table)
+        self.table = table
+
+    def paintSection(self, painter, rect, column):
+        controls = getattr(self.table, "columns", None)
+        if controls is None or not controls.is_collapsed(column):
+            super().paintSection(painter, rect, column)
+            return
+        colors = getattr(self.table.window, "colors", {})
+        shade = colors.get("hiddenColumnHeader") or self.palette().alternateBase().color()
+        painter.save()
+        painter.fillRect(rect, QColor(shade))
+        painter.setPen(QColor(colors.get("line") or self.palette().mid().color()))
+        painter.drawLine(rect.topRight(), rect.bottomRight())
+        painter.drawLine(rect.bottomLeft(), rect.bottomRight())
+        painter.restore()
+
+
 class CorrectionTable(QTableWidget):
     def __init__(self, window):
         super().__init__(0, 5)
         self.window = window
+        self.frame_radius = 0
+        self.setHorizontalHeader(CorrectionHeader(self))
         self.setTabKeyNavigation(False)
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self._zoom_delta = 0
+
+    def set_frame_radius(self, radius):
+        self.frame_radius = radius
+        self.update_frame_mask()
+
+    def update_frame_mask(self):
+        frame = QPainterPath()
+        frame.addRoundedRect(QRectF(self.rect()), self.frame_radius, self.frame_radius)
+        self.setMask(QRegion(frame.toFillPolygon().toPolygon()))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.frame_radius:
+            self.update_frame_mask()
 
     def capture_anchor(self):
         row = self.currentRow()
@@ -201,11 +239,18 @@ class CorrectionDelegate(QStyledItemDelegate):
             height+=layout.blockBoundingRect(block).height();block=block.next()
         target=max(70,min(round(height)+26,max(140,self.window.table.viewport().height()-8)))
         if self.window.table.rowHeight(row)!=target:
-            anchor=self.window.table.capture_anchor()
-            self.window.table.setRowHeight(row,target)
-            if anchor and anchor[0]==editor.segment_id:
-                anchor=(anchor[0],max(0,min(anchor[1],self.window.table.viewport().height()-target)))
-            self.window.table.restore_anchor(anchor)
+            table = self.window.table
+            anchor = table.capture_anchor()
+            editing_row = anchor is not None and anchor[0] == editor.segment_id
+            if editing_row and anchor[1] != editor.layout_position_y:
+                editor.layout_anchor_y = anchor[1]
+            table.setRowHeight(row, target)
+            if editing_row:
+                y = max(0, min(editor.layout_anchor_y, table.viewport().height() - target))
+                anchor = (editor.segment_id, y)
+            table.restore_anchor(anchor)
+            if editing_row:
+                editor.layout_position_y = table.rowViewportPosition(row)
         editor.ensureCursorVisible()
 
     def updateEditorGeometry(self, editor, option, index):

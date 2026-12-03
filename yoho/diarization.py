@@ -54,13 +54,14 @@ def validate_count(num_speakers):
         raise ValueError("화자 수는 1명에서 50명 사이의 정수로 지정하세요.")
 
 
-def diarize(samples, num_speakers=None, progress=lambda _: None, cancel=None):
-    from .engine import check_cancel
-    import sherpa_onnx
-    from threading import Event
-    cancel = cancel or Event()
-    validate_count(num_speakers)
-    check_cancel(cancel)
+def prepare_diarizer(num_speakers, provider):
+    from .runtime import cached_model
+
+    if provider == "cuda":
+        from .speaker_cuda import load_runtime
+        sherpa_onnx, _, _ = load_runtime()
+    else:
+        import sherpa_onnx
     if not ready():
         raise ValueError("동봉된 화자 구분 모델이 없거나 손상되었습니다. YOHO를 다시 설치하세요.")
     p = model_path()
@@ -68,17 +69,34 @@ def diarize(samples, num_speakers=None, progress=lambda _: None, cancel=None):
     config = sherpa_onnx.OfflineSpeakerDiarizationConfig(
         segmentation=sherpa_onnx.OfflineSpeakerSegmentationModelConfig(
             pyannote=sherpa_onnx.OfflineSpeakerSegmentationPyannoteModelConfig(
-                model=str(p / "segmentation.onnx")), num_threads=threads, provider="cpu"),
+                model=str(p / "segmentation.onnx")), num_threads=threads, provider=provider),
         embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(
-            model=str(p / "embedding.onnx"), num_threads=threads, provider="cpu"),
+            model=str(p / "embedding.onnx"), num_threads=threads, provider=provider),
         clustering=sherpa_onnx.FastClusteringConfig(
             num_clusters=num_speakers if num_speakers is not None else -1,
             threshold=AUTO_THRESHOLD),
         min_duration_on=0.2, min_duration_off=0.3)
     if not config.validate():
         raise RuntimeError("화자 구분 모델을 읽을 수 없습니다.")
-    from .runtime import cached_model
-    sd = cached_model(("speaker", str(p), num_speakers), lambda: sherpa_onnx.OfflineSpeakerDiarization(config))
+    def load():
+        diarizer = sherpa_onnx.OfflineSpeakerDiarization(config)
+        if provider == "cuda":
+            from .speaker_cuda import require_cuda_provider
+            require_cuda_provider()
+        return diarizer
+
+    return cached_model(("speaker", str(p), provider), load), config
+
+
+def diarize(samples, num_speakers=None, progress=lambda _: None, cancel=None, *, provider="cpu"):
+    from .engine import check_cancel
+    from threading import Event
+
+    cancel = cancel or Event()
+    validate_count(num_speakers)
+    check_cancel(cancel)
+    sd, config = prepare_diarizer(num_speakers, provider)
+    sd.set_config(config)
     def callback(done, total):
         progress(min(99, round(done / max(total, 1) * 100)))
         return 1 if cancel.is_set() else 0

@@ -73,6 +73,11 @@ def cache_stats():
         return dict(_loads)
 
 
+def release_audio():
+    with _lock:
+        _audio.clear()
+
+
 def clear_models():
     with _lock:
         _models.clear()

@@ -63,7 +63,7 @@ def package(app):
     commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     (stage / 'BUILD-INFO.json').write_text(json.dumps({
         'version': __version__, 'commit': commit, 'architecture': 'arm64',
-        'minimum_macos': '14.0', 'inference': 'mps-bfloat16-or-cpu', 'model_files_verified': count,
+        'minimum_macos': '14.0', 'inference': 'mps-bfloat16-and-coreml-or-cpu', 'model_files_verified': count,
         'signing': 'ad-hoc', 'notarized': False,
     }, indent=2), encoding='utf-8')
     output = ROOT / 'dist/releases-macos'
@@ -105,6 +105,11 @@ def verify(image):
             executable = app / 'Contents/MacOS/YOHO'
             run(['file', executable])
             run(['codesign', '--verify', '--deep', '--strict', app])
+            import plistlib
+            with (app / 'Contents/Info.plist').open('rb') as stream:
+                plist = plistlib.load(stream)
+            assert plist['CFBundleDisplayName'] == 'YOHO'
+            assert (app / 'Contents/Resources' / plist['CFBundleIconFile']).is_file()
             model_files = verify_models(app)
             env = os.environ.copy()
             env.update(QT_QPA_PLATFORM='offscreen', HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1',
@@ -129,6 +134,11 @@ def verify(image):
                 data = json.loads(report.read_text(encoding='utf-8'))
                 if not data.get('ok') or data.get('device') != 'mps':
                     raise RuntimeError('Frozen MPS benchmark failed: ' + str(data))
+                env.update(YOHO_DEVICE='mps', YOHO_RESIDENT_EXPECT_DEVICE='mps')
+                report = reports / 'resident-mps-coreml.json'
+                run([executable, '--resident-smoke', sample.resolve(), Path(folder) / 'resident', report],
+                    env=env, timeout=900)
+                assert json.loads(report.read_text(encoding='utf-8'))['ok']
                 print('MPS benchmark:', json.dumps(data), flush=True)
             else:
                 print('This build runner does not expose a Metal GPU to PyTorch.', flush=True)

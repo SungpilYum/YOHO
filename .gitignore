@@ -27,6 +27,7 @@ docs/.process-check-*/
 *.yoho.json
 *.spec
 !YOHO.spec
+!YOHO-Light.spec
 
 # Never publish recordings, runtime/model binaries, or local credentials.
 *.wav

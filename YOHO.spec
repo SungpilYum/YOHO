@@ -1,6 +1,8 @@
 # Build on each target OS. Include the pinned model in the installation.
 from PyInstaller.utils.hooks import collect_all
 datas, binaries, hiddenimports = [], [], []
+datas.append(("yoho/assets/nanum-square-round", "yoho/assets/nanum-square-round"))
+datas.append(("yoho/assets/branding", "yoho/assets/branding"))
 for package in ["faster_whisper", "ctranslate2", "onnxruntime", "tokenizers", "sherpa_onnx", "transformers"]:
     d, b, h = collect_all(package)
     datas += d
@@ -10,6 +12,12 @@ from pathlib import Path
 import json
 import os
 import sys
+brand_assets = Path(SPECPATH) / "yoho/assets/branding"
+if os.environ.get("YOHO_BUILD_SPEAKER_CUDA") == "1":
+    from bootstrap import SPEAKER_CUDA_LIBS
+    native_path = Path(SPECPATH) / "models/speaker-cuda"
+    for name in (*SPEAKER_CUDA_LIBS, "SHERPA-ONNX-LICENSE"):
+        datas.append((str(native_path / name), "models/speaker-cuda"))
 if os.environ.get("YOHO_BUILD_MODEL_ROOT"):
     import yoho.engine as build_engine
     build_engine.model_root = lambda: Path(os.environ["YOHO_BUILD_MODEL_ROOT"])
@@ -70,6 +78,7 @@ a = Analysis(["run_yoho.py"], pathex=[], binaries=binaries, datas=datas,
              hiddenimports=hiddenimports, excludes=["PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "tensorflow", "jax", "flax"])
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="YOHO", console=False,
+          icon=str(brand_assets / "yoho.ico") if sys.platform == "win32" else None,
           target_arch="arm64" if sys.platform == "darwin" else None)
 # Code-only hotfixes can reuse an integrity-checked installation with identical
 # dependencies and model manifests. Normal releases always collect all files.
@@ -78,8 +87,9 @@ if os.environ.get("YOHO_CODE_ONLY") != "1":
         # Build the bundle directly: a second COLLECT would duplicate all models.
         from yoho import __version__
         app = BUNDLE(exe, a.binaries, a.datas, name="YOHO.app",
+                     icon=str(brand_assets / "yoho.icns"),
                      bundle_identifier="org.yoho.transcript", version=__version__,
-                     info_plist={"LSMinimumSystemVersion": "14.0",
+                     info_plist={"LSMinimumSystemVersion": "14.0", "CFBundleDisplayName": "YOHO",
                                  "NSHighResolutionCapable": True,
                                  "CFBundleVersion": __version__})
     else:

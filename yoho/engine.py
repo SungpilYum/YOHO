@@ -81,15 +81,27 @@ def transcribe_session(audio, expressions=False, status=lambda _: None, progress
     return doc
 
 
+def prepare_whisper():
+    from faster_whisper import WhisperModel
+    from .runtime import cached_model
+
+    if not ready('turbo'):
+        raise ValueError('동봉된 Whisper 모델을 읽을 수 없습니다.')
+    return cached_model('whisper', lambda: WhisperModel(str(model_path('turbo')), device='cpu', compute_type='int8',
+                        cpu_threads=min(8, os.cpu_count() or 4), local_files_only=True))
+
+
 def transcribe(audio: Path, key="turbo", language="ko", status=lambda _: None,
-               progress=lambda _: None, cancel=None, num_speakers=None, hotwords="", partial=lambda _: None, resume=None) -> Transcript:
+               progress=lambda _: None, cancel=None, num_speakers=None, hotwords="", partial=lambda _: None,
+               resume=None, speaker_progress=None) -> Transcript:
     from .diarization import diarize, attribute_segment, validate_count
     validate_count(num_speakers)
     cancel = cancel or Event()
     check_cancel(cancel)
     if key == "moss":
         from .moss import transcribe as transcribe_moss
-        return transcribe_moss(audio, language, num_speakers, hotwords, status, progress, cancel, partial=partial, **({'resume':resume} if resume is not None else {}))
+        return transcribe_moss(audio, language, num_speakers, hotwords, status, progress, cancel,
+                               partial=partial, resume=resume, speaker_progress=speaker_progress)
     if not ready(key):
         raise ValueError("동봉 모델 파일이 없거나 손상되었습니다. YOHO 설치 프로그램으로 다시 설치하세요.")
     if not audio.is_file():
@@ -101,14 +113,20 @@ def transcribe(audio: Path, key="turbo", language="ko", status=lambda _: None,
     check_cancel(cancel)
     mode = "자동 감지" if num_speakers is None else f"{num_speakers}명 지정"
     status(f"화자 구분 중 · {mode}…")
-    turns = diarize(samples, num_speakers, lambda p: progress(round(p * 0.25)), cancel)
+    def report_speakers(value):
+        progress(round(value * 0.25))
+        if speaker_progress:
+            speaker_progress('analyze', min(value, 99))
+
+    if speaker_progress:
+        speaker_progress('prepare', -1)
+    turns = diarize(samples, num_speakers, report_speakers, cancel)
+    if speaker_progress:
+        speaker_progress('apply', -1)
     check_cancel(cancel)
     spec = MODELS[key]
     status(f"{spec.label} 불러오는 중…")
-    from faster_whisper import WhisperModel
-    from .runtime import cached_model
-    model = cached_model("whisper", lambda: WhisperModel(str(model_path(key)), device="cpu", compute_type="int8",
-                         cpu_threads=min(8, os.cpu_count() or 4), local_files_only=True))
+    model = prepare_whisper()
     check_cancel(cancel)
     offset=float(resume.resume_data.get('until',0)) if resume else 0.0
     segments, info = model.transcribe(samples[round(offset*16000):], language=language or None,

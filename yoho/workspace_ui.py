@@ -2,7 +2,7 @@
 from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
-from PySide6.QtCore import QObject,QTimer,Qt,QLockFile,QSize
+from PySide6.QtCore import QObject,QTimer,Qt,QLockFile,QSize,Signal
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,
     QListWidget,QListWidgetItem,QPlainTextEdit,QComboBox,QFileDialog,QSizePolicy)
@@ -13,6 +13,8 @@ from .workspace_io import WorkspaceLookup,WorkspaceWriter
 
 
 class WorkspaceController(QObject):
+    controls_changed = Signal()
+
     def __init__(self, window, layout, root=None, enabled=True):
         super().__init__(window)
         self.window=window
@@ -49,9 +51,11 @@ class WorkspaceController(QObject):
         header.addStretch()
         self.history_button=QPushButton('작업 목록');self.history_button.setIconSize(QSize(12,8));self.history_button.clicked.connect(self.toggle_history);header.addWidget(self.history_button)
         self.save_button=QPushButton('작업 저장');self.save_button.clicked.connect(self.manual_save);header.addWidget(self.save_button)
+        self.save_button.setObjectName('secondaryButton')
         self.resume_button=QPushButton('이어서 작업');self.resume_button.clicked.connect(self.resume_selected);header.addWidget(self.resume_button)
         self.resume_button.setObjectName('primaryButton')
         self.new_button=QPushButton('새 작업');self.new_button.clicked.connect(self.new_work);header.addWidget(self.new_button)
+        self.new_button.setVisible(not window.light)
         box.addLayout(header)
         self.list=QListWidget();self.list.setObjectName('workList');self.list.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.list.currentRowChanged.connect(lambda _:self.update_controls())
@@ -175,6 +179,12 @@ class WorkspaceController(QObject):
         self.manual_ticket=self.change_serial
         return self.flush(checkpoint=True)
 
+    def save_copy(self, path):
+        if self.path is None or self.pending or self.window.worker or not self.flush(checkpoint=True):
+            return False
+        self.store.copy_work(self.path, path, include_progress=True)
+        return True
+
     def cancel_lookup(self):
         self.lookup_token+=1
         if self.lookup is not None:self.lookup.cancel.set()
@@ -244,14 +254,19 @@ class WorkspaceController(QObject):
             self.create_work(imported)
             self.window.status.setText('프로젝트를 내부 작업으로 가져왔습니다. 이후 수정은 자동 저장됩니다.')
         elif not items:
-            self.create_work(self.window.doc)
-            self.window.status.setText('준비됐습니다. 시작을 누르면 변환하고 작업을 자동 저장합니다.')
+            if self.window.light:
+                self.save_status.setText('연결된 작업 없음')
+                self.window.status.setText('이 녹음의 YOHO 작업 파일을 열어 교정하세요.')
+            else:
+                self.create_work(self.window.doc)
+                self.window.status.setText(self.window.ready_to_transcribe)
         else:
             self.window.transcribe_btn.setEnabled(False)
             self.save_status.setText('이전 작업을 선택하세요')
             self.window.compact_header(True)
             self.blank.show()
-            self.window.status.setText('같은 녹음의 이전 작업을 찾았습니다. 이어서 작업하거나 새 작업을 시작하세요.')
+            self.window.status.setText('같은 녹음의 이전 작업을 선택하세요.' if self.window.light else
+                '같은 녹음의 이전 작업을 찾았습니다. 이어서 작업하거나 새 작업을 시작하세요.')
         self.update_controls()
 
     def lock_work(self, path):
@@ -279,7 +294,7 @@ class WorkspaceController(QObject):
         self.save_now()
 
     def new_work(self):
-        if self.identity is None or self.pending or self.window.worker:return False
+        if self.window.light or self.identity is None or self.pending or self.window.worker:return False
         if self.path is not None and not self.flush(checkpoint=True):return False
         if not self.identity.unchanged(self.audio):
             self.window.status.setText('녹음 파일이 바뀌었습니다. 다시 넣어 확인해 주세요.');return False
@@ -319,7 +334,7 @@ class WorkspaceController(QObject):
             self.window.doc=doc;self.window.project_path=None;self.window.set_doc()
             self.suspended=False
             if external:
-                target,meta=self.store.create(self.identity,self.audio,doc)
+                target,meta=self.store.create(self.identity,self.audio,doc,view)
                 self.lock_work(target)
             self.attach(target,meta)
             self.suspended=True
@@ -419,16 +434,21 @@ class WorkspaceController(QObject):
             self.window.transcribe_btn.setEnabled(False)
             self.window.export_btn.setEnabled(False)
         elif self.window.worker is None and self.window.doc is not None:
-            self.window.transcribe_btn.setEnabled(True)
+            self.window.transcribe_btn.setEnabled(not self.window.other_job_running())
             self.window.export_btn.setEnabled(True)
+        self.controls_changed.emit()
 
     def open_work_file(self, path):
         meta=self.store.inspect(path)
         audio=Path(meta['audio_path'])
         if not audio.is_file():
-            replacement,_=QFileDialog.getOpenFileName(self.window,'이 작업의 원본 녹음을 선택하세요')
-            if not replacement:return False
-            audio=Path(replacement)
+            sibling = Path(path).parent / Path(meta.get('audio_name', audio.name)).name
+            if sibling.is_file():
+                audio = sibling
+            else:
+                replacement,_=QFileDialog.getOpenFileName(self.window,'이 작업의 원본 녹음을 선택하세요',str(Path(path).parent))
+                if not replacement:return False
+                audio=Path(replacement)
         return self.open_audio(audio,requested_work=Path(path))
 
     def stop(self):

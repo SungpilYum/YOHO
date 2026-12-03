@@ -48,4 +48,7 @@ def test_cancelled_manual_analysis_never_activates_a_partial_result(tmp_path,mon
     events=Queue();target=tmp_path/'result.json'
     child({'doc':Transcript('a'),'count':2},events,Event(),str(target))
     assert not target.exists()
-    assert [events.get()[0] for _ in range(events.qsize())]==['status','cancelled']
+    assert events.get()[0] == 'status'
+    assert events.get() == ('speaker_progress', ('prepare', -1))
+    assert events.get() == ('cancelled', None)
+    assert events.empty()

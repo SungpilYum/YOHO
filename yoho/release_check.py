@@ -26,8 +26,16 @@ def exercise(audio, report):
     path=Path(str(w.workspace.path)+'.progress.json')
     base=dict(audio=str(audio.resolve()),key='moss',language='en',num_speakers=2,hotwords='',expressions=False)
     errors=[];seen=[];edited_id=None
+    phases=[];resumed_progress=None
     def execute(resume=None,kill=False):
+        nonlocal resumed_progress
         worker=TranscriptionWorker({**base,'resume':resume},path,w)
+        w.job_panel.start('convert')
+        if resume is not None:
+            resumed_progress=w.progress.value()
+        def speaker_progress(stage,value):
+            w.job_panel.speaker_progress(stage,value)
+            phases.append([stage,value,w.progress.value(),w.speaker_meter.value()])
         def partial(doc):
             nonlocal edited_id
             w.apply_partial(doc);seen.append(len(doc.segments))
@@ -37,10 +45,11 @@ def exercise(audio, report):
                 assert w.workspace.flush()
                 worker.process.terminate()
         worker.partial.connect(partial);worker.result.connect(w.apply_partial);worker.error.connect(errors.append)
+        worker.speaker_progress.connect(speaker_progress)
         worker.start();deadline=time.monotonic()+240
         while worker.isRunning() and time.monotonic()<deadline:app.processEvents();time.sleep(.02)
         if worker.isRunning():worker.process.terminate();worker.wait(5000);raise TimeoutError('ASR timeout')
-        worker.wait();app.processEvents()
+        worker.wait();app.processEvents();w.job_panel.finish()
     execute(kill=True)
     assert errors and edited_id and path.exists()
     saved=w.workspace.store.load(w.workspace.path)[0]
@@ -48,6 +57,9 @@ def exercise(audio, report):
     w.set_doc();before=w.doc.resume_data['completed'][:]
     errors.clear();execute(deepcopy(w.doc))
     assert not errors and w.doc.resume_data['complete']
+    assert resumed_progress and w.progress.value() == w.speaker_meter.value() == 100
+    assert phases and all(value < 100 for stage, _, _, value in phases if stage == 'analyze')
+    assert '예상' not in w.timing_caption.text()
     corrected=next(s for s in w.doc.segments if s.id==edited_id)
     assert corrected.text=='사용자가 이미 고친 대화' and corrected.versions['text']['ai']
     assert len({s.id for s in w.doc.segments})==len(w.doc.segments)
@@ -74,7 +86,7 @@ def exercise(audio, report):
     result={'ok':True,'forced_process_exit':True,'gui_survived':True,'user_edit_preserved':True,
         'ai_alternative_preserved':True,'before_windows':before,'after_windows':w.doc.resume_data['completed'],
         'sequential_rows':seen,'no_duplicate_ids':True,'explicit_revision_single_click':True,
-        'ai_base_edit_replaces_user':True}
+        'ai_base_edit_replaces_user':True,'resumed_progress':resumed_progress,'speaker_phases':phases}
     w.close();report.write_text(json.dumps(result,indent=2),encoding='utf-8')
 
 

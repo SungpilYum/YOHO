@@ -27,6 +27,7 @@ class ColumnControls(QObject):
             mode,width,title=self.collapsed.pop(col)
             item.setText(title);header.setSectionResizeMode(col,mode);header.resizeSection(col,width)
         self.table.resizeRowsToContents();self.table.restore_anchor(anchor)
+        header.viewport().update()
         self.table.viewport().update()
         if hasattr(self.table.window, 'revision_controls'):
             self.table.window.revision_controls.schedule()

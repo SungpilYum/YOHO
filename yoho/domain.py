@@ -4,6 +4,7 @@ import json
 import math
 import os
 import tempfile
+import time
 import csv
 import io
 from uuid import uuid4
@@ -191,7 +192,16 @@ def atomic_write(path: Path, text: str, encoding="utf-8"):
             stream.write(text)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(tmp, path)
+        # Windows may briefly deny replacement while a scanner or another app opens the file.
+        # Keep the previous file and retry moving the already-flushed temporary file.
+        for delay in (.025, .05, .1, .2, .4, None):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError as error:
+                if delay is None or getattr(error, "winerror", None) not in (5, 32, 33):
+                    raise
+                time.sleep(delay)
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)

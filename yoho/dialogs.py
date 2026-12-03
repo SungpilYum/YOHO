@@ -5,7 +5,7 @@ from .preferences import Preferences
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, preferences, parent=None):
+    def __init__(self, preferences, parent=None, *, light=False):
         super().__init__(parent)
         self.setWindowTitle("설정")
         self.transcript_font_px = preferences.transcript_font_px
@@ -21,12 +21,14 @@ class SettingsDialog(QDialog):
         self.engine.addItem("통합 · MOSS (음성·화자 함께 분석)", "moss")
         self.engine.addItem("빠르게 · Whisper turbo", "turbo")
         self.engine.setCurrentIndex(self.engine.findData(preferences.engine))
-        form.addRow("분석 방식", self.engine)
+        if not light:
+            form.addRow("분석 방식", self.engine)
         self.language = QComboBox()
         for label, code in [("한국어", "ko"), ("영어", "en"), ("자동", "")]:
             self.language.addItem(label, code)
         self.language.setCurrentIndex(self.language.findData(preferences.language))
-        form.addRow("녹음 언어", self.language)
+        if not light:
+            form.addRow("녹음 언어", self.language)
         self.rate = QComboBox()
         for rate in [.5, .75, 1., 1.25, 1.5, 2.]:
             self.rate.addItem(f"{rate:g}배", rate)
@@ -43,23 +45,25 @@ class SettingsDialog(QDialog):
         layout.addLayout(form)
         self.expressions = QCheckBox("음성·대화 맥락으로 비언어 추정 (추가 시간 필요)")
         self.expressions.setChecked(preferences.expressions)
-        from .expressions import ready
-        if not ready():
-            self.expressions.setChecked(False)
-            self.expressions.setEnabled(False)
-            self.expressions.setText('AI 비언어 추정 · 확장팩 필요 (수동 편집은 사용 가능)')
-        layout.addWidget(self.expressions)
+        if not light:
+            from .expressions import ready
+            if not ready():
+                self.expressions.setChecked(False)
+                self.expressions.setEnabled(False)
+                self.expressions.setText('AI 비언어 추정 · 확장팩 필요 (수동 편집은 사용 가능)')
+            layout.addWidget(self.expressions)
         self.filler_parentheses = QCheckBox("추임새를 괄호로 표시 (아), (음)")
         self.filler_parentheses.setChecked(preferences.filler_parentheses)
         layout.addWidget(self.filler_parentheses)
-        layout.addWidget(QLabel("고유명사·전문 용어 (선택)"))
         self.hotwords = QPlainTextEdit(preferences.hotwords)
         self.hotwords.setPlaceholderText("예: 인지행동치료, 상담센터 이름\n음성에 실제로 나온 용어의 인식을 돕습니다.")
         self.hotwords.setMaximumHeight(100)
-        layout.addWidget(self.hotwords)
-        note = QLabel("통합 모드는 더 많은 메모리와 시간이 필요합니다. 두 방식 모두 PC 안에서 실행합니다. 인식 결과와 화자 구분은 원음을 들으며 확인하세요.")
-        note.setWordWrap(True)
-        layout.addWidget(note)
+        if not light:
+            layout.addWidget(QLabel("고유명사·전문 용어 (선택)"))
+            layout.addWidget(self.hotwords)
+            note = QLabel("통합 모드는 더 많은 메모리와 시간이 필요합니다. 두 방식 모두 PC 안에서 실행합니다. 인식 결과와 화자 구분은 원음을 들으며 확인하세요.")
+            note.setWordWrap(True)
+            layout.addWidget(note)
         self.open_project_btn = QPushButton("저장한 작업 열기…")
         self.open_project_btn.clicked.connect(lambda: self.done(2))
         layout.addWidget(self.open_project_btn)
@@ -121,16 +125,18 @@ class SpeakerNamesDialog(QDialog):
 
 
 class ExportDialog(QDialog):
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, allow_work_file=True):
         super().__init__(parent)
         self.setWindowTitle("내보내기")
         self.resize(460, 340)
         layout = QVBoxLayout(self)
         form = QFormLayout()
         self.format = QComboBox()
-        for label, key in [("텍스트 · TXT", "txt"), ("상담 축어록 · TXT", "counseling"), ("자막 · SRT", "srt"),
-                           ("표 · CSV", "csv"), ("프로젝트 사본 · JSON", "project")]:
+        for label, key in [("상담 축어록 · TXT", "counseling"), ("YOHO 파일 · .yoho", "yoho"),
+                           ("텍스트 · TXT", "txt"), ("자막 · SRT", "srt"), ("표 · CSV", "csv"),
+                           ("프로젝트 사본 · JSON", "project")]:
             self.format.addItem(label, key)
+        self.format.model().item(self.format.findData("yoho")).setEnabled(allow_work_file)
         self.format.setCurrentIndex(self.format.findData('counseling'))
         form.addRow("저장 형식", self.format)
         layout.addLayout(form)
@@ -148,6 +154,9 @@ class ExportDialog(QDialog):
         layout.addWidget(self.number_speakers)
         self.note = QLabel("작업은 앱 안에 자동 저장됩니다. 이 내보내기는 별도 사본입니다. 프로젝트 사본을 옮길 때는 원본 녹음도 함께 보관하세요.")
         self.note.setWordWrap(True)
+        self.format_note = QLabel()
+        self.format_note.setWordWrap(True)
+        layout.addWidget(self.format_note)
         layout.addWidget(self.note)
         self.format.currentIndexChanged.connect(self.update_options)
         self.update_options()
@@ -158,8 +167,12 @@ class ExportDialog(QDialog):
 
     def update_options(self):
         key = self.format.currentData()
+        self.format_note.setVisible(key == "yoho")
+        self.format_note.setText("편집 내용과 현재 위치를 YOHO 작업 파일로 저장합니다. 다른 PC로 옮길 때는 원본 녹음도 함께 복사하세요." if key == "yoho" else "")
+        self.note.setVisible(key != "yoho")
         self.timestamps.setEnabled(key in ("txt", "counseling"))
+        self.timestamps.setVisible(key != "yoho")
         self.speakers.setEnabled(key in ("txt", "srt"))
-        self.speakers.setVisible(key != "counseling")
+        self.speakers.setVisible(key not in ("counseling", "yoho"))
         self.merge_consecutive.setVisible(key == "counseling")
         self.number_speakers.setVisible(key == "counseling")

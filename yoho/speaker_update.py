@@ -15,7 +15,7 @@ def merge_speaker(segment,label):
     if not segment.speaker_edited:apply(segment,'speaker','ai')
 
 
-def analyze(doc,count,progress,cancel):
+def analyze(doc,count,progress,cancel, *, run_diarization=None):
     import numpy as np
     from .runtime import load_audio
     from .diarization import diarize,Turn,speaker_at
@@ -28,7 +28,7 @@ def analyze(doc,count,progress,cancel):
         a=max(0,round(a*16000));b=min(end,round(b*16000));samples[a:b]=original[a:b]
     check_cancel(cancel)
     # Always a fresh full pass over this scope; no old turn/embedding cache is used.
-    turns=diarize(samples,count,progress,cancel)
+    turns=(run_diarization or diarize)(samples,count,progress,cancel)
     # One-to-one label alignment protects established names and manual anchors.
     scores={}
     for turn in turns:
@@ -70,20 +70,33 @@ def analyze(doc,count,progress,cancel):
     check_cancel(cancel);return result
 
 
-def child(config,events,cancel,checkpoint):
+def child(config,events,cancel,checkpoint, *, resident=False):
     from .engine import Cancelled
     from .domain import atomic_write
     from .workspace import encode_document
     import multiprocessing as mp
     parent=mp.parent_process()
-    if parent:
+    if parent and not resident:
         def watch():
             while not cancel.wait(1):
                 if not parent.is_alive():os._exit(74)
         threading.Thread(target=watch,daemon=True).start()
     try:
         events.put(('status','완료된 음성 범위의 화자를 새로 분석하는 중…'))
-        result=analyze(config['doc'],config['count'],lambda p:events.put(('progress',p)),cancel)
+        events.put(('speaker_progress', ('audio' if resident else 'prepare', -1)))
+        def report(value):
+            update = ('apply', -1) if value == 100 else ('analyze', value)
+            events.put(('speaker_progress', update))
+        if resident:
+            from .speaker_process import SpeakerSession
+
+            def diarize(samples, count, progress, cancel):
+                with SpeakerSession(cancel, progress) as session:
+                    return session.submit(samples, count).result()
+
+            result=analyze(config['doc'],config['count'],report,cancel,run_diarization=diarize)
+        else:
+            result=analyze(config['doc'],config['count'],report,cancel)
         atomic_write(Path(checkpoint),encode_document(result));events.put(('result',None))
     except Cancelled:events.put(('cancelled',None))
     except Exception as exc:events.put(('error',f'화자 분석 실패: {type(exc).__name__}: {exc} · 기존 결과는 유지됩니다.'))

@@ -22,7 +22,8 @@ def test_default_preset_reaches_the_transcription_call(tmp_path,monkeypatch):
     received=[]
     monkeypatch.setattr(engine,'transcribe_session',lambda *a,**kw:received.append(kw))
     worker=SimpleNamespace(status=SimpleNamespace(emit=lambda _:None),
-        progress=SimpleNamespace(emit=lambda _:None),cancel=Event())
+        progress=SimpleNamespace(emit=lambda _:None), speaker_progress=SimpleNamespace(emit=lambda *_:None),
+        cancel=Event())
     monkeypatch.setattr(w,'launch',lambda action,handler:action(worker))
     w.start_transcription()
     assert received[0]['num_speakers']==2

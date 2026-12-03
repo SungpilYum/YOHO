@@ -3,10 +3,12 @@ from dataclasses import dataclass, asdict
 from pathlib import Path
 from threading import Event
 from uuid import uuid4
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import hashlib
 import json
+import os
 import sqlite3
+import tempfile
 import time
 from platformdirs import user_data_path
 from .domain import Transcript, Segment
@@ -87,7 +89,7 @@ class WorkspaceStore:
         if connection.execute('PRAGMA application_id').fetchone()[0]!=APPLICATION_ID or connection.execute('PRAGMA user_version').fetchone()[0] not in (1,FORMAT_VERSION):
             raise ValueError('지원하는 YOHO 작업 파일이 아닙니다.')
 
-    def create(self, identity, audio, doc):
+    def create(self, identity, audio, doc, view=None):
         if len(identity.digest)!=64 or any(c not in '0123456789abcdef' for c in identity.digest):
             raise ValueError('올바르지 않은 녹음 식별 정보입니다.')
         directory=self.root/identity.digest
@@ -105,8 +107,50 @@ class WorkspaceStore:
                 'created_ns':now,'saved_ns':now,'segments':len(doc.segments),
                 'phase':'new' if not doc.segments and not doc.model and doc.processing_state=='complete' else doc.processing_state}
             db.executemany('INSERT INTO meta VALUES(?,?)',[(k,json.dumps(v,ensure_ascii=False)) for k,v in meta.items()])
-            db.executemany('INSERT INTO state VALUES(?,?)',[('document',encode_document(doc)),('view','{}')])
+            db.executemany('INSERT INTO state VALUES(?,?)',
+                           [('document', encode_document(doc)), ('view', json.dumps(view or {}, ensure_ascii=False))])
         return path,meta
+
+    def copy_work(self, source, destination, *, include_progress=False):
+        """Publish a standalone database snapshot, including commits still in the WAL."""
+        destination = Path(destination)
+        if destination.exists():
+            raise FileExistsError('같은 이름의 파일이 있습니다. 다른 이름을 선택하세요.')
+        fd, name = tempfile.mkstemp(dir=destination.parent, suffix='.part')
+        os.close(fd)
+        temporary = Path(name)
+        try:
+            with self._connect(source) as original:
+                self._validate(original)
+                copy = sqlite3.connect(temporary)
+                try:
+                    original.backup(copy)
+                    copy.execute('PRAGMA journal_mode=DELETE')
+                    self._validate(copy)
+                finally:
+                    copy.close()
+            if include_progress:
+                self._restore_copy_progress(source, temporary)
+            if os.name == 'nt':
+                temporary.rename(destination)  # Windows rename refuses an existing destination.
+            else:
+                os.link(temporary, destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def _restore_copy_progress(self, source, snapshot):
+        from .resume import recover_progress
+
+        saved, view, meta, recovered = self.load(snapshot)
+        identity = AudioIdentity(meta["audio_sha256"], meta["audio_size"], 0, 0)
+        document = recover_progress(saved, source, identity)
+        if document is saved and not recovered:
+            return
+        with closing(sqlite3.connect(snapshot)) as db, db:
+            db.executemany("INSERT OR REPLACE INTO state VALUES(?,?)", (
+                ("document", encode_document(document)), ("view", json.dumps(view, ensure_ascii=False))))
+            db.executemany("INSERT OR REPLACE INTO meta VALUES(?,?)", (
+                ("segments", json.dumps(len(document.segments))), ("phase", json.dumps(document.processing_state))))
 
     def inspect(self, path):
         with self._connect(path) as db:

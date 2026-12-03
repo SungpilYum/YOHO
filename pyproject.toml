@@ -19,5 +19,8 @@ yoho = "yoho.app:main"
 [tool.setuptools.packages.find]
 include = ["yoho*"]
 
+[tool.setuptools.package-data]
+yoho = ["assets/nanum-square-round/*", "assets/branding/*.png"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

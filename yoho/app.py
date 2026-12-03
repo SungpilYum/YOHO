@@ -6,7 +6,7 @@ from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QFileDialog, QComboBox, QTableWidget, QTableWidgetItem,
     QHeaderView, QSlider, QProgressBar, QMessageBox, QAbstractItemView, QSpinBox,
-    QFrame, QDialog, QMenu, QInputDialog, QSizePolicy, QBoxLayout, QCheckBox)
+    QFrame, QDialog, QMenu, QInputDialog, QSizePolicy, QBoxLayout, QCheckBox, QGridLayout)
 from .domain import Transcript, timestamp
 from .text_format import format_fillers
 from . import __version__
@@ -14,8 +14,8 @@ from .preferences import Preferences
 from .dialogs import SettingsDialog, SpeakerNamesDialog, ExportDialog
 from .worker import Worker
 from . import engine
-from .theme import apply_theme, TranscriptDelegate, SPEAKER_ID_ROLE, SPEAKER_NAME_ROLE
-from .correction import CorrectionTable, EDIT_COLUMNS
+from .theme import apply_theme, set_button_role, TranscriptDelegate, SPEAKER_ID_ROLE, SPEAKER_NAME_ROLE
+from .correction import CorrectionTable, CorrectionTextEdit, EDIT_COLUMNS
 from .workspace_ui import WorkspaceController
 
 AUDIO_EXTENSIONS = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".wma", ".mp4", ".mov", ".m4v"}
@@ -27,13 +27,17 @@ def supported_file(path):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, preferences=None, workspace_root=None, workspace_enabled=True):
+    ready_to_transcribe = '준비됐습니다. 시작을 누르면 변환하고 작업을 자동 저장합니다.'
+
+    def __init__(self, preferences=None, workspace_root=None, workspace_enabled=True, *, light=False, inference=None):
         super().__init__()
+        self.light, self.inference = light, inference
         self.preferences = preferences if preferences is not None else Preferences.load()
         apply_theme(self.preferences)
-        from .expressions import ready as expressions_ready
-        if not expressions_ready():self.preferences.expressions=False
-        self.setWindowTitle(f"YOHO {__version__} · You Only Hear Once")
+        if not light:
+            from .expressions import ready as expressions_ready
+            if not expressions_ready():self.preferences.expressions=False
+        self.setWindowTitle(f"{'YOHO Light' if light else 'YOHO'} {__version__} · You Only Hear Once")
         self.resize(1080, 760)
         self.setAcceptDrops(True)
         self.doc, self.project_path, self.worker = None, None, None
@@ -66,7 +70,7 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(24, 20, 24, 16)
         layout.setSpacing(12)
         header = QHBoxLayout()
-        brand = QLabel("YOHO <span style='font-size:13px'>You Only Hear Once</span>")
+        brand = QLabel(("YOHO Light" if light else "YOHO") + " <span style='font-size:13px'>You Only Hear Once</span>")
         brand.setStyleSheet("font-size:30px;font-weight:700")
         header.addWidget(brand)
         header.addStretch()
@@ -81,23 +85,25 @@ class MainWindow(QMainWindow):
         drop.setContentsMargins(24, 20, 24, 20)
         drop.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.drop_zone.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.filename = QLabel("녹음 파일을 여기에 놓으세요")
+        self.filename = QLabel("YOHO 작업을 여기에 놓으세요" if light else "녹음 파일을 여기에 놓으세요")
         self.filename.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.filename.setWordWrap(True)
         self.filename.setStyleSheet("font-size:20px;font-weight:600")
         drop.addWidget(self.filename)
-        self.drop_hint = QLabel("PC 안에서 변환하고, 들으며 다듬으세요.")
+        self.drop_hint = QLabel("원본 녹음과 연결해 들으면서 교정하세요." if light else "PC 안에서 변환하고, 들으며 다듬으세요.")
         self.drop_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.drop_hint.setObjectName("muted")
         drop.addWidget(self.drop_hint)
         choose = QHBoxLayout()
         choose.addStretch()
         self.open_audio = self.button("파일 선택", self.import_audio, choose)
+        self.open_audio.setObjectName("primaryButton" if light else "secondaryButton")
         choose.addStretch()
         drop.addLayout(choose)
         layout.addWidget(self.drop_zone)
         flow = QHBoxLayout()
-        flow.addWidget(QLabel("화자 수"))
+        speaker_label = QLabel("화자 수")
+        flow.addWidget(speaker_label)
         self.speaker_mode = QComboBox()
         self.speaker_mode.addItem("자동 감지", "auto")
         self.speaker_mode.addItem("인원 지정", "fixed")
@@ -111,7 +117,7 @@ class MainWindow(QMainWindow):
         self.speaker_count.setValue(2)
         self.speaker_count.setSuffix("명")
         self.speaker_count.setEnabled(True)
-        self.speaker_count.setVisible(True)
+        self.speaker_count.setVisible(not self.light)
         flow.addWidget(self.speaker_count)
         flow.addWidget(self.speaker_auto)
         self.speaker_mode.currentIndexChanged.connect(self.update_speaker_options)
@@ -122,17 +128,25 @@ class MainWindow(QMainWindow):
         flow=QHBoxLayout()
         self.action_layout.addLayout(flow,1)
         self.cancel_btn = self.button("취소", self.cancel_work, flow)
+        self.cancel_btn.setObjectName("stopButton")
         self.cancel_btn.setVisible(False)
         self.transcribe_btn = self.button("시작", self.start_or_stop, flow)
         self.resume_transcription_btn=self.button('전사 이어서',self.resume_transcription,flow)
+        self.resume_transcription_btn.setObjectName("primaryButton")
         self.resume_transcription_btn.setEnabled(False)
         self.speaker_analyze_btn=self.button('화자 분석',self.start_speaker_analysis,flow)
+        self.speaker_analyze_btn.setObjectName("secondaryButton")
         self.speaker_analyze_btn.setEnabled(False)
         self.transcribe_btn.setObjectName("primaryButton")
         self.transcribe_btn.setMinimumWidth(100)
         self.transcribe_btn.setEnabled(False)
         self.export_btn = self.button("내보내기", self.export_dialog, flow)
+        self.export_btn.setObjectName("secondaryButton")
         self.export_btn.setEnabled(False)
+        if light:
+            for widget in (speaker_label, self.speaker_auto, self.speaker_count, self.transcribe_btn,
+                           self.resume_transcription_btn, self.speaker_analyze_btn):
+                widget.hide()
         layout.addLayout(self.action_layout)
         self.results = QWidget()
         result_layout = QVBoxLayout(self.results)
@@ -194,6 +208,7 @@ class MainWindow(QMainWindow):
         controls = QHBoxLayout(self.playback)
         controls.setContentsMargins(12, 10, 12, 10)
         self.play_btn = self.button("▶ 재생", self.toggle_play, controls)
+        self.play_btn.setObjectName("secondaryButton")
         self.clock = QLabel("00:00:00.000")
         controls.addWidget(self.clock)
         self.seek = QSlider(Qt.Orientation.Horizontal)
@@ -204,10 +219,30 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.playback)
         self.progress_box=QFrame();self.progress_box.setObjectName('progressBox')
         panel=QVBoxLayout(self.progress_box);panel.setContentsMargins(10,6,10,6);panel.setSpacing(5)
-        self.progress_caption=QLabel('');self.progress_caption.setWordWrap(True)
-        panel.addWidget(self.progress_caption)
-        self.progress=QProgressBar();self.progress.setTextVisible(False);self.progress.setValue(0);self.progress.hide()
-        panel.addWidget(self.progress)
+        meters = QGridLayout()
+        meters.setHorizontalSpacing(9)
+        meters.setVerticalSpacing(4)
+        meters.setColumnStretch(1, 1)
+        self.progress_name = QLabel('전사')
+        self.progress_caption = QLabel()
+        self.progress = QProgressBar()
+        self.speaker_name = QLabel('화자 연결')
+        self.speaker_caption = QLabel()
+        self.speaker_meter = QProgressBar()
+        self.speaker_meter.setObjectName('speakerMeter')
+        for row, name, meter, caption in (
+            (0, self.progress_name, self.progress, self.progress_caption),
+            (1, self.speaker_name, self.speaker_meter, self.speaker_caption),
+        ):
+            meter.setAccessibleName(name.text())
+            meter.setTextVisible(False)
+            caption.setObjectName('metadata')
+            caption.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            caption.setWordWrap(True)
+            meters.addWidget(name, row, 0)
+            meters.addWidget(meter, row, 1)
+            meters.addWidget(caption, row, 2)
+        panel.addLayout(meters)
         self.timing_caption=QLabel('');self.timing_caption.setWordWrap(True);self.timing_caption.setObjectName('metadata')
         panel.addWidget(self.timing_caption)
         self.status=QLabel('녹음은 외부 서버로 전송되지 않습니다.');self.status.setWordWrap(True);self.status.setObjectName('status')
@@ -242,7 +277,7 @@ class MainWindow(QMainWindow):
         fixed = self.speaker_mode.currentData() == "fixed"
         blocker = QSignalBlocker(self.speaker_auto)
         self.speaker_auto.setChecked(not fixed)
-        self.speaker_count.setVisible(True)
+        self.speaker_count.setVisible(not self.light)
         self.speaker_count.setEnabled(self.worker is None and fixed)
 
     def transcript_font_size(self, column):
@@ -426,11 +461,15 @@ class MainWindow(QMainWindow):
             self.table.resizeRowToContents(row)
         self.table.restore_anchor(anchor)
         self.refresh_count()
-        if hasattr(self,'job_panel'):self.job_panel.observe(self.doc)
+        if hasattr(self,'job_panel'):self.job_panel.refresh()
+
+    def other_job_running(self):
+        return False
 
     def refresh_count(self):
-        self.resume_transcription_btn.setEnabled(self.worker is None and bool(self.doc.resume_data and not self.doc.resume_data.get('complete')))
-        self.speaker_analyze_btn.setEnabled(self.worker is None and bool(self.doc.segments))
+        available = self.worker is None and not self.other_job_running()
+        self.resume_transcription_btn.setEnabled(available and bool(self.doc.resume_data and not self.doc.resume_data.get('complete')))
+        self.speaker_analyze_btn.setEnabled(available and bool(self.doc.segments))
         detail = f" · 화자 {self.doc.detected_speakers}명" if self.doc.detected_speakers is not None else ""
         phase = {"transcribing": " · 음성 변환 중", "expressions": " · 비언어 분석 중", "cancelled": " · 중단됨", "error": " · 처리 중 오류"}.get(self.doc.processing_state, "")
         self.count.setText(f"{len(self.doc.segments)}개 구간{detail}{phase}")
@@ -578,9 +617,13 @@ class MainWindow(QMainWindow):
             self.table.scrollToItem(self.table.item(row,col),QAbstractItemView.ScrollHint.EnsureVisible)
             self.table.editItem(self.table.item(row,col))
         if anchor_y is not None:
-            # Let Qt finish layout before correcting the editor's scroll position.
+            # Keep the intended position through the wrapped editor's next layout pass.
             self.table.doItemsLayout()
             self.table.restore_anchor((segment_id, max(0, min(anchor_y, self.table.viewport().height()-self.table.rowHeight(row)))))
+            editor = delegate.active_editor
+            if isinstance(editor, CorrectionTextEdit):
+                editor.layout_anchor_y = anchor_y
+                editor.layout_position_y = self.table.rowViewportPosition(row)
         if play:
             self.play_segment(row)
 
@@ -660,7 +703,7 @@ class MainWindow(QMainWindow):
                 self.refresh_table()
 
     def open_settings(self):
-        dialog = SettingsDialog(self.preferences, self)
+        dialog = SettingsDialog(self.preferences, self, light=self.light)
         result = dialog.exec()
         if result == 2:
             self.load_project()
@@ -707,16 +750,19 @@ class MainWindow(QMainWindow):
         if not self.doc:
             return
         self.table.itemDelegate().commit_active()
-        dialog = ExportDialog(self)
+        dialog = ExportDialog(self, allow_work_file=self.workspace.path is not None and self.worker is None)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         key = dialog.format.currentData()
-        if key != "project" and not self.doc.segments:
+        if key not in ("project", "yoho") and not self.doc.segments:
             self.show_error("먼저 녹음을 변환하세요.")
             return
         extension, label = {"txt": (".txt", "텍스트 (*.txt)"), "counseling": (".txt", "상담 축어록 (*.txt)"), "srt": (".srt", "자막 (*.srt)"),
-                            "csv": (".csv", "표 (*.csv)"), "project": (".yoho.json", "YOHO (*.yoho.json)")}[key]
-        name, _ = QFileDialog.getSaveFileName(self, "저장 위치", str(Path(self.doc.audio_path).with_suffix(extension)), label)
+                            "csv": (".csv", "표 (*.csv)"), "project": (".yoho.json", "YOHO (*.yoho.json)"),
+                            "yoho": (".yoho", "YOHO 작업 (*.yoho)")}[key]
+        options = QFileDialog.Option.DontConfirmOverwrite if key == "yoho" else QFileDialog.Option(0)
+        name, _ = QFileDialog.getSaveFileName(self, "저장 위치", str(Path(self.doc.audio_path).with_suffix(extension)), label,
+                                               options=options)
         if not name:
             return
         path = Path(name)
@@ -733,6 +779,11 @@ class MainWindow(QMainWindow):
                 self.doc.export_srt(path, dialog.speakers.isChecked(), filler_parentheses=self.preferences.filler_parentheses)
             elif key == "csv":
                 self.doc.export_csv(path, filler_parentheses=self.preferences.filler_parentheses)
+            elif key == "yoho":
+                if path.suffix.lower() != ".yoho":
+                    path = Path(name + extension)
+                if not self.workspace.save_copy(path):
+                    return
             else:
                 self.doc.save(path)
                 self.project_path, self.dirty = path, False
@@ -755,7 +806,7 @@ class MainWindow(QMainWindow):
         else:self.start_transcription()
 
     def start_speaker_analysis(self):
-        if self.worker or not self.doc or not self.doc.segments:return
+        if self.light or self.worker or self.other_job_running() or not self.doc or not self.doc.segments:return
         if self.workspace.pending:return
         self.table.itemDelegate().commit_active()
         if not self.workspace.flush(checkpoint=True):return
@@ -778,27 +829,29 @@ class MainWindow(QMainWindow):
             if key in result.resume_data:self.doc.resume_data[key]=result.resume_data[key]
         self.doc.detected_speakers=len({s.speaker for s in self.doc.segments if s.speaker!='미지정'})
         self.dirty=True;self.refresh_table();self.workspace.mark(data=True);self.workspace.save_now(checkpoint=True)
+        self.job_panel.speaker_progress('complete', 100)
         self.status.setText('완료된 음성 범위의 화자를 새로 분석했습니다. 대화와 사용자 수정은 유지했습니다.')
 
     def start_transcription(self):
-        if not self.doc or self.worker:
+        if self.light or not self.doc or self.worker:
             return
         if self.workspace.enabled and (self.workspace.pending or (self.workspace.audio is not None and self.workspace.path is None)):
             self.status.setText('이전 작업을 열거나 새 작업을 먼저 선택해 주세요.')
             return
         self.table.itemDelegate().commit_active()
         from copy import deepcopy
+        has_previous_work = bool(self.doc.segments or self.doc.resume_data)
         previous={s.id:deepcopy(s) for s in self.doc.segments if s.text_edited or s.speaker_edited or s.expression_source=='edited' or any(v.get('user') is not None for v in s.versions.values())}
-        if self.doc.segments:
-            message = "현재 텍스트와 수정 내용을 저장하고 새 음성 변환을 시작할까요?\n기존 작업은 보관되며, 새 작업에 처음부터 변환합니다."
-            if QMessageBox.question(self, "새 음성 변환 시작", message,
+        if has_previous_work:
+            message = "현재 축어록과 수정 내용을 보관하고 새 작업에서 처음부터 전사할까요?"
+            if QMessageBox.question(self, "처음부터 전사", message,
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
                 return
             if self.workspace.path is None:
                 if not self.save_project():
                     return
-        if self.doc.segments and self.workspace.path is not None:
+        if has_previous_work and self.workspace.path is not None:
             if not self.workspace.new_work():return
         count = self.speaker_count.value() if self.speaker_mode.currentData() == "fixed" else None
         audio, pref = Path(self.doc.audio_path), self.preferences
@@ -814,11 +867,12 @@ class MainWindow(QMainWindow):
         self.workspace.save_now()
         self.launch(lambda w: engine.transcribe_session(audio, key=pref.engine, language=pref.language,
             status=w.status.emit, progress=w.progress.emit, cancel=w.cancel,
+            speaker_progress=w.speaker_progress.emit,
             num_speakers=count, hotwords=pref.hotwords, expressions=pref.expressions,
             partial=getattr(w, "publish", lambda _: None)), self.transcribed)
 
     def resume_transcription(self):
-        if self.worker or not self.doc or not self.doc.resume_data:return
+        if self.light or self.worker or not self.doc or not self.doc.resume_data:return
         self.table.itemDelegate().commit_active()
         if not self.workspace.flush(checkpoint=True):return
         from copy import deepcopy
@@ -832,10 +886,11 @@ class MainWindow(QMainWindow):
         self._next_transcription_config=config
         self.doc.processing_state='transcribing';self.refresh_count()
         self.launch(lambda w:engine.transcribe_session(Path(config['audio']),**{k:v for k,v in config.items() if k!='audio'},
-            status=w.status.emit,progress=w.progress.emit,cancel=w.cancel,partial=w.publish),self.transcribed)
+            status=w.status.emit,progress=w.progress.emit,cancel=w.cancel,partial=w.publish,
+            speaker_progress=w.speaker_progress.emit),self.transcribed)
 
     def analyze_expressions(self):
-        if not self.doc or not self.doc.segments or self.worker:
+        if self.light or not self.doc or not self.doc.segments or self.worker:
             return
         from copy import deepcopy
         from .expressions import annotate
@@ -875,25 +930,27 @@ class MainWindow(QMainWindow):
             "speakers": self.speaker_count.value() if self.speaker_mode.currentData() == "fixed" else None}
         if result_handler.__name__=='transcribed' and self.workspace.path is not None:
             from .transcription_process import TranscriptionWorker
-            self.worker=TranscriptionWorker(self._next_transcription_config,str(self.workspace.path)+'.progress.json',self)
+            self.worker=TranscriptionWorker(self._next_transcription_config,str(self.workspace.path)+'.progress.json',self,
+                                             service=self.inference)
         elif result_handler.__name__=='speakers_analyzed':
             from .transcription_process import TranscriptionWorker
             from .speaker_update import child
-            self.worker=TranscriptionWorker(self._speaker_config,self._speaker_path,self,target=child)
+            self.worker=TranscriptionWorker(self._speaker_config,self._speaker_path,self,target=child,
+                                             service=self.inference,command='speakers')
         else:self.worker=Worker(action,self,context=context)
         self.worker.status.connect(self.status.setText)
         self.worker.progress.connect(self.job_panel.progress)
+        self.worker.speaker_progress.connect(self.job_panel.speaker_progress)
         self.worker.partial.connect(self.apply_partial)
         self.worker.result.connect(result_handler)
         self.worker.error.connect(self.analysis_error)
         self.worker.finished.connect(self.work_finished)
-        self.progress.setValue(0)
-        self.progress.setVisible(True)
         self.cancel_btn.setVisible(False)
         self.cancel_btn.setEnabled(True)
         for control in self.busy_controls():
             control.setEnabled(False)
         self.transcribe_btn.setEnabled(True);self.transcribe_btn.setText('중단')
+        set_button_role(self.transcribe_btn, 'stopButton')
         self.job_panel.start('speakers' if result_handler.__name__=='speakers_analyzed' else 'expressions' if result_handler.__name__=='expressions_analyzed' else 'convert')
         self.worker.start()
         self.workspace.update_controls()
@@ -921,6 +978,7 @@ class MainWindow(QMainWindow):
         self.expressions_btn.setEnabled(bool(self.doc and self.doc.segments))
         self.cancel_btn.setVisible(False)
         self.transcribe_btn.setText('시작')
+        set_button_role(self.transcribe_btn, 'primaryButton')
         self.job_panel.finish()
         self.update_speaker_options()
         if self.doc:self.refresh_count()
@@ -1009,8 +1067,11 @@ class MainWindow(QMainWindow):
                 self._zoom_save_timer.stop()
                 self.save_font_preference()
             self.workspace.close()
-            from .speaker_process import close_speaker_worker
-            close_speaker_worker()
+            if self.inference is not None:
+                self.inference.close()
+            if not self.light:
+                from .speaker_process import close_speaker_worker
+                close_speaker_worker()
             self.player.stop()
             self.player.setSource(QUrl())
             event.accept()
@@ -1018,7 +1079,13 @@ class MainWindow(QMainWindow):
             event.ignore()
 
 
-def main():
+def main(*, light=False):
+    if not light and len(sys.argv) == 5 and sys.argv[1] == '--resident-smoke':
+        from .resident_check import run
+        sys.exit(run(*(Path(arg) for arg in sys.argv[2:])))
+    if light and len(sys.argv) == 5 and sys.argv[1] == '--light-smoke':
+        from .light_check import run
+        sys.exit(run(*(Path(arg) for arg in sys.argv[2:])))
     if len(sys.argv)==4 and sys.argv[1]=='--release-smoke':
         from .release_check import run
         run(Path(sys.argv[2]),Path(sys.argv[3]))
@@ -1035,8 +1102,28 @@ def main():
         from .smoke import run
         run(Path(sys.argv[2]), Path(sys.argv[3]))
         return
+    from .workbench_theme import BRAND_DIR
+
     app = QApplication(sys.argv)
-    app.setApplicationName("YOHO")
-    window = MainWindow()
+    app.setApplicationName('YOHO Light' if light else 'YOHO')
+    app.setApplicationDisplayName(app.applicationName())
+    app.setWindowIcon(QIcon(str(BRAND_DIR / "yoho.png")))
+    preferences = Preferences.load()
+    inference = None
+    if sys.platform in ('win32', 'darwin') and not light:
+        from .resident import ResidentService
+        from .startup import StartupDialog
+
+        inference = ResidentService()
+        apply_theme(preferences)
+        splash = StartupDialog(inference, preferences.engine, theme=preferences.theme)
+        if splash.exec() != QDialog.DialogCode.Accepted:
+            inference.close(force=True)
+            return
+    from .workbench import Workbench
+
+    window = Workbench(preferences=preferences, light=light, inference=inference)
     window.show()
+    if len(sys.argv) == 2 and supported_file(sys.argv[1]):
+        QTimer.singleShot(0, window, lambda: window.load_path(Path(sys.argv[1])))
     sys.exit(app.exec())

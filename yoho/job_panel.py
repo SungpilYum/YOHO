@@ -1,53 +1,115 @@
-"""Readable progress outside the bar, with remaining-work estimates on resumes."""
+"""Independent transcript and speaker progress, with elapsed time."""
 import time
-from PySide6.QtCore import QObject,QTimer
-from .progress import Estimate,amounts,clock_text,span
+from PySide6.QtCore import QObject, QTimer
+from .progress import amounts, clock_text
 
 
 class JobPanel(QObject):
-    def __init__(self,window):
-        super().__init__(window);self.window=window;self.kind=None;self.estimate=None
-        self.percent=0;self.started=0
-        self.timer=QTimer(self);self.timer.setInterval(1000);self.timer.timeout.connect(self.refresh)
+    def __init__(self, window):
+        super().__init__(window)
+        self.window = window
+        self.kind = None
+        self.started = 0
+        self.percent = 0
+        self.speaker_stage = None
+        self.speaker_percent = 0
+        self.timer = QTimer(self)
+        self.timer.setInterval(1000)
+        self.timer.timeout.connect(self.refresh)
 
-    def start(self,kind):
-        self.kind=kind;self.percent=0;self.started=time.monotonic()
-        self.estimate=Estimate(self.window.doc,self.window.player.duration()/1000) if self.window.doc else None
-        self.timer.start();self.refresh()
-
-    def observe(self,doc):
-        if self.estimate:self.estimate.observe(doc)
+    def start(self, kind):
+        self.kind = kind
+        self.percent = self.speaker_percent = 0
+        self.speaker_stage = None
+        self.started = time.monotonic()
+        self.timer.start()
         self.refresh()
 
-    def progress(self,value):
-        self.percent=value;self.refresh()
+    def progress(self, value):
+        if self.kind == 'expressions':
+            self.percent = value
+            self.refresh()
+
+    def speaker_progress(self, stage, value):
+        self.speaker_stage = stage
+        if stage == 'prepare':
+            self.speaker_percent = 0
+        elif value >= 0:
+            self.speaker_percent = value
+        self.refresh()
 
     def finish(self):
-        self.timer.stop();self.kind=None;self.refresh()
+        self.timer.stop()
+        self.kind = None
+        self.refresh()
 
     def refresh(self):
-        w=self.window
-        if w.doc is None:
-            w.progress.hide();w.progress_caption.hide();w.timing_caption.hide();return
-        w.progress_caption.show();w.timing_caption.setVisible(bool(self.kind) or bool(w.doc.resume_data and not w.doc.resume_data.get('complete')))
-        total,covered,_,_=amounts(w.doc,w.player.duration()/1000)
-        ratio=round(100*covered/total) if total else 0
-        if self.kind in ('speakers','expressions'):
-            label='화자 분석' if self.kind=='speakers' else '비언어 분석'
-            w.progress_caption.setText(f'{label} · {self.percent}%')
-            eta=None
-            if 10<=self.percent<100 and time.monotonic()-self.started>=3:
-                base=(time.monotonic()-self.started)*(100-self.percent)/self.percent
-                eta=(base*1.25,base*1.75)
-            value=self.percent
+        w = self.window
+        doc = w.doc
+        if doc is None:
+            for widget in (w.progress_name, w.progress, w.progress_caption,
+                           w.speaker_name, w.speaker_meter, w.speaker_caption, w.timing_caption):
+                widget.hide()
+            return
+
+        data = doc.resume_data
+        duration_hint = 0 if data.get('duration') else w.player.duration() / 1000
+        total, covered, _, _ = amounts(doc, duration_hint)
+        ratio = (100 if covered >= total else min(99, round(covered / total * 100))) if total else 0
+        expressions = self.kind == 'expressions'
+        name = '비언어 분석' if expressions else '전사'
+        w.progress_name.setText(name)
+        w.progress.setAccessibleName(name)
+        w.progress_name.show()
+        w.progress_caption.show()
+        if expressions:
+            w.progress_caption.setText(f'{self.percent}%')
+        elif total:
+            w.progress_caption.setText(f'{clock_text(covered)} / {clock_text(total)} · {ratio}%')
         else:
-            w.progress_caption.setText(f'음성 변환 · {clock_text(covered)} / {clock_text(total)} 완료 · {ratio}%' if total else '녹음 길이 확인 중…')
-            eta=self.estimate.remaining() if self.kind and self.estimate else None
-            value=ratio
+            w.progress_caption.setText('녹음 길이 확인 중…')
+        w.progress.setRange(0, 100)
+        w.progress.setValue(self.percent if expressions else ratio)
+        w.progress.setVisible(bool(total or self.kind))
+
+        show_speakers = not expressions and bool(self.kind or data)
+        w.speaker_name.setVisible(show_speakers)
+        w.speaker_caption.setVisible(show_speakers)
+        w.speaker_meter.setVisible(show_speakers)
+        if show_speakers:
+            self.refresh_speakers(data)
+
+        w.timing_caption.setVisible(bool(self.kind or data))
         if self.kind:
-            elapsed=clock_text(time.monotonic()-self.started)
-            tail=f'예상 남은 시간 약 {span(eta[0])} ~ {span(eta[1])}' if eta else ('마무리 중 · 남은 시간 계산 중' if value>=100 else '처리 속도 측정 중…')
-            w.timing_caption.setText(f'이번 실행 경과 {elapsed} · {tail}')
+            elapsed = clock_text(time.monotonic() - self.started)
+            w.timing_caption.setText(f'이번 실행 경과 {elapsed}')
+        elif data.get('complete'):
+            w.timing_caption.setText('완료')
         else:
-            w.timing_caption.setText('완료된 구간과 수정 내용은 저장됩니다.' if not w.doc.resume_data or w.doc.resume_data.get('complete') else '미완료 구간이 있습니다. 전사 이어서로 계속할 수 있습니다.')
-        w.progress.setRange(0,100);w.progress.setValue(value);w.progress.setVisible(bool(total) or self.kind is not None)
+            w.timing_caption.setText('전사 이어서로 저장된 작업을 계속할 수 있습니다.')
+
+    def refresh_speakers(self, data):
+        w = self.window
+        stage = self.speaker_stage if self.kind else None
+        complete = stage == 'complete' or (self.kind != 'speakers' and data.get('complete'))
+        if complete:
+            label, value = '100%', 100
+        elif stage == 'analyze':
+            label, value = f'{self.speaker_percent}%', self.speaker_percent
+        elif stage == 'apply':
+            label, value = '결과 반영 중', self.speaker_percent
+        elif stage == 'cached':
+            label, value = '저장된 분석 결과 적용 중', 0
+        elif stage == 'joint':
+            label, value = '전사와 함께 확인 중', 0
+        elif stage == 'prepare':
+            label, value = '모델 준비 중', 0
+        elif stage == 'audio':
+            label, value = '완료 구간 읽는 중', 0
+        elif not self.kind and data.get('speaker_update_ranges'):
+            label, value = '분석한 범위 완료', 100
+        else:
+            label, value = '대기', 0
+        w.speaker_caption.setText(label)
+        w.speaker_meter.setRange(0, 100)
+        w.speaker_meter.setValue(value)

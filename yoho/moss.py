@@ -100,34 +100,40 @@ def transcription_prompt(language, num_speakers=None, hotwords='', repair=False)
     return prompt
 
 
-def transcribe(audio, language, num_speakers, hotwords, status, progress, cancel, partial=lambda _: None, resume=None):
+def transcribe(audio, language, num_speakers, hotwords, status, progress, cancel,
+               partial=lambda _: None, resume=None, speaker_progress=None):
     from .speaker_process import SpeakerSession
-    with SpeakerSession(cancel) as session:
-        return _transcribe(audio, language, num_speakers, hotwords, status, progress, cancel, partial, session, resume)
+    stage = speaker_progress or (lambda *_: None)
+    report = (lambda p: stage('analyze', p)) if speaker_progress else None
+    with SpeakerSession(cancel, report) as session:
+        return _transcribe(audio, language, num_speakers, hotwords, status, progress, cancel,
+                           partial, session, resume, stage)
 
 
-def _transcribe(audio, language, num_speakers, hotwords, status, progress, cancel, partial, executor, resume=None):
-    from .engine import check_cancel
-    from faster_whisper.audio import decode_audio
-    from faster_whisper.vad import get_speech_timestamps, VadOptions
+def prepare_model(device, dtype, report=lambda *_: None):
+    """Use the same cache for startup preparation and every transcription job."""
     import torch
-    from transformers import WhisperFeatureExtractor, StoppingCriteria, StoppingCriteriaList
-    from transformers.models.qwen2.tokenization_qwen2 import Qwen2Tokenizer
-    from .vendor.moss.modeling_moss_transcribe_diarize import MossTranscribeDiarizeForConditionalGeneration
-    from .vendor.moss.configuration_moss_transcribe_diarize import MossTranscribeDiarizeConfig
-    from .vendor.moss.processing_moss_transcribe_diarize import MossTranscribeDiarizeProcessor
-    from .runtime import accelerator_call, cached_model, device_spec, move_inputs, load_audio
+    from .runtime import accelerator_call, cached_model
+
     if not ready():
         raise ValueError("동봉된 정밀 분석 모델이 없거나 손상되었습니다. YOHO를 다시 설치하세요.")
-    check_cancel(cancel)
     torch.set_num_threads(min(8, os.cpu_count() or 1))
     p = model_path()
-    device, dtype = device_spec()
-    device_label = {"cuda": "GPU (CUDA)", "mps": "GPU (Apple Metal)", "cpu": "CPU"}[device]
+
     def load_model():
+        from transformers import WhisperFeatureExtractor
+        from transformers.models.qwen2.tokenization_qwen2 import Qwen2Tokenizer
+        from .vendor.moss.modeling_moss_transcribe_diarize import MossTranscribeDiarizeForConditionalGeneration
+        from .vendor.moss.configuration_moss_transcribe_diarize import MossTranscribeDiarizeConfig
+        from .vendor.moss.processing_moss_transcribe_diarize import MossTranscribeDiarizeProcessor
+
+        report(20, 'MOSS 가중치를 읽는 중…')
         config = MossTranscribeDiarizeConfig.from_pretrained(p, local_files_only=True)
         model = MossTranscribeDiarizeForConditionalGeneration.from_pretrained(
-            p, config=config, local_files_only=True, dtype=dtype, attn_implementation="sdpa").to(device).eval()
+            p, config=config, local_files_only=True, dtype=dtype, attn_implementation="sdpa")
+        report(65, '선택한 장치의 메모리에 모델을 올리는 중…')
+        model = model.to(device).eval()
+        report(82, '음성·텍스트 입력을 준비하는 중…')
         tokenizer = Qwen2Tokenizer.from_pretrained(p, local_files_only=True)
         feature = WhisperFeatureExtractor.from_pretrained(p, local_files_only=True)
         settings = json.loads((p / "processor_config.json").read_text())
@@ -136,6 +142,45 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
             time_marker_every_seconds=settings["time_marker_every_seconds"], enable_time_marker=settings["enable_time_marker"],
             chat_template=(p / "chat_template.jinja").read_text(encoding="utf-8"))
         return model, tokenizer, processor
+
+    with accelerator_call(device):
+        if device == "mps":
+            torch.mps.set_per_process_memory_fraction(1.0)
+        return cached_model(("moss", str(p), device), load_model)
+
+
+def warmup_model(device, dtype, report):
+    import numpy as np
+    import torch
+    from faster_whisper.vad import get_vad_model
+    from .runtime import accelerator_call, move_inputs
+
+    model, _, processor = prepare_model(device, dtype, report)
+    report(88, '음성 구간 탐지기를 준비하는 중…')
+    get_vad_model()
+    report(92, '첫 음성 연산을 준비하는 중…')
+    message = [{'role': 'user', 'content': [{'type': 'audio', 'audio': 'local'},
+        {'type': 'text', 'text': transcription_prompt('ko', 2)}]}]
+    prompt = processor.apply_chat_template(message, tokenize=False, add_generation_prompt=True)
+    sample = np.zeros(16000, dtype=np.float32)
+    with accelerator_call(device), torch.inference_mode():
+        inputs = move_inputs(processor(text=prompt, audio=[sample], max_length=131072, return_tensors='pt'), device, dtype)
+        model.generate(**inputs, max_new_tokens=2, do_sample=False).cpu()
+        if device == 'cuda':
+            torch.cuda.synchronize()
+
+
+def _transcribe(audio, language, num_speakers, hotwords, status, progress, cancel, partial, executor,
+                resume=None, speaker_progress=lambda *_: None):
+    from .engine import check_cancel
+    from faster_whisper.vad import get_speech_timestamps, VadOptions
+    import torch
+    from transformers import StoppingCriteria, StoppingCriteriaList
+    from .runtime import accelerator_call, cached_model, device_spec, move_inputs, load_audio
+    check_cancel(cancel)
+    p = model_path()
+    device, dtype = device_spec()
+    device_label = {"cuda": "GPU (CUDA)", "mps": "GPU (Apple Metal)", "cpu": "CPU"}[device]
     check_cancel(cancel)
     status("녹음을 읽고 발화 구간을 찾는 중…")
     samples = load_audio(audio)
@@ -158,9 +203,13 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
     if doc.resume_data.get('turns') and doc.resume_data.get('turns_complete_audio',True):
         from .diarization import Turn
         global_turns=[Turn(**t) for t in doc.resume_data['turns']]
+        speaker_progress('cached', -1)
     elif duration > 30:
         status("긴 녹음의 화자 연결을 분석하는 중…")
+        speaker_progress('prepare', -1)
         speaker_future = executor.submit(samples, num_speakers)
+    else:
+        speaker_progress('joint', -1)
     groups=[]
     linked_count = 0
     def link_groups():
@@ -177,11 +226,7 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
     doc.resume_data['silent_windows']=[i for i,(start,end) in enumerate(windows) if not any(t['start']<end*16000 and t['end']>start*16000 for t in speech)]
     partial(doc)
     status(f"정밀 분석 모델 준비 중 · {device_label}…")
-    with accelerator_call(device):
-        if device == "mps":
-            # Leave room for the OS and the concurrent speaker worker on unified memory.
-            torch.mps.set_per_process_memory_fraction(1.0)
-        model, tokenizer, processor = cached_model(("moss", str(p), device), load_model)
+    model, tokenizer, processor = prepare_model(device, dtype)
     prompt = transcription_prompt(language, num_speakers, hotwords)
     class Stop(StoppingCriteria):
         def __call__(self, input_ids, scores, **kwargs):
@@ -246,9 +291,14 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
                 status(f"{i+1}/{len(windows)} 구간을 복구하는 중…")
                 if global_turns is None and speaker_future is not None and speaker_future.done():
                     global_turns = speaker_future.result()
+                    speaker_progress('apply', -1)
                 if global_turns is not None:
                     from .diarization import Turn
                     relative_turns = [Turn(t.start-start, t.end-start, t.speaker) for t in global_turns]
+                elif os.environ.get("YOHO_SPEAKER_PROVIDER") in ("cuda", "coreml"):
+                    # When the full analysis is in flight, publish the rescued text
+                    # immediately and attach speakers after the existing task finishes.
+                    relative_turns = executor.submit(chunks[row], num_speakers).result() if speaker_future is None else []
                 else:
                     # Don't gate an early text result on diarization of the whole recording.
                     # A short window may only contain one of the requested speakers.
@@ -265,11 +315,13 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
                 segment.end += start
             if speaker_future is None and any(s.speaker == "미지정" for s in parts):
                 status("누락된 화자 표시를 음성으로 확인하는 중…")
+                speaker_progress('prepare', -1)
                 speaker_future = executor.submit(samples, num_speakers)
             groups.append([(s, s.speaker) for s in parts])
             doc.resume_data.setdefault('raw_speakers',{}).update({s.id:s.speaker for s in parts})
-            if speaker_future is not None and speaker_future.done():
+            if global_turns is None and speaker_future is not None and speaker_future.done():
                 global_turns = speaker_future.result()
+                speaker_progress('apply', -1)
             if global_turns is not None:
                 link_groups()
             elif speaker_future is not None:
@@ -290,7 +342,9 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
     doc.segments.sort(key=lambda s: s.start)
     if speaker_future is not None:
         status("화자 연결 마무리 중…")
-        global_turns = speaker_future.result()
+        if global_turns is None:
+            global_turns = speaker_future.result()
+            speaker_progress('apply', -1)
         link_groups()
         from dataclasses import asdict
         doc.resume_data['turns']=[asdict(t) for t in global_turns]

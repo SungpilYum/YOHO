@@ -20,6 +20,7 @@ DiskSliceSize=2000000000
 DiskSpanning=no
 #endif
 WizardStyle=modern
+SetupIconFile=yoho\assets\branding\yoho.ico
 UninstallDisplayIcon={app}\YOHO.exe
 Uninstallable=not IsValidationInstall
 
@@ -38,8 +39,8 @@ Type: filesandordirs; Name: "{app}\_internal\torch"
 #endif
 
 [Icons]
-Name: "{group}\YOHO"; Filename: "{app}\YOHO.exe"; Check: not IsValidationInstall
-Name: "{autodesktop}\YOHO"; Filename: "{app}\YOHO.exe"; Tasks: desktopicon; Check: not IsValidationInstall
+Name: "{group}\YOHO"; Filename: "{app}\YOHO.exe"; IconFilename: "{app}\YOHO.exe"; Check: not IsValidationInstall
+Name: "{autodesktop}\YOHO"; Filename: "{app}\YOHO.exe"; IconFilename: "{app}\YOHO.exe"; Tasks: desktopicon; Check: not IsValidationInstall
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked

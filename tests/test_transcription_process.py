@@ -1,6 +1,7 @@
 import os
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from queue import Queue
 from threading import Event
@@ -8,6 +9,7 @@ from PySide6.QtWidgets import QApplication
 from yoho.transcription_process import TranscriptionWorker,child
 from yoho.domain import Transcript,Segment,atomic_write
 from yoho.workspace import encode_document,decode_document
+import pytest
 
 
 def crash_target(config,events,cancel,checkpoint):
@@ -27,6 +29,36 @@ def test_actual_child_death_leaves_disk_checkpoint_and_gui_alive(tmp_path):
     app.processEvents()
     assert errors and '57' in errors[0]
     assert decode_document(path.read_text(encoding='utf-8')).segments[0].text=='강제 종료 전 결과'
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows replacement of an open file')
+def test_windows_checkpoint_retries_only_a_temporary_lock(tmp_path, monkeypatch):
+    checkpoint = tmp_path / 'file.yoho.progress.json'
+    atomic_write(checkpoint, 'previous checkpoint')
+    replace = os.replace
+    denied = Event()
+
+    def observe_denial(source, destination):
+        try:
+            replace(source, destination)
+        except PermissionError as error:
+            assert error.winerror in (5, 32, 33)
+            denied.set()
+            raise
+
+    monkeypatch.setattr(os, 'replace', observe_denial)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with checkpoint.open('r', encoding='utf-8') as reader:
+            retry = pool.submit(atomic_write, checkpoint, 'next checkpoint')
+            assert denied.wait(5)
+            assert reader.read() == 'previous checkpoint'
+        retry.result(timeout=5)
+    assert checkpoint.read_text(encoding='utf-8') == 'next checkpoint'
+
+    with checkpoint.open('r', encoding='utf-8') as reader:
+        with pytest.raises(PermissionError, match='WinError'):
+            atomic_write(checkpoint, 'failed checkpoint')
+        assert reader.read() == 'next checkpoint'
 
 
 def test_memory_retry_is_disk_first_and_changes_batch_then_cpu(tmp_path,monkeypatch):
