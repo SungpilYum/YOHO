@@ -729,7 +729,12 @@ class MainWindow(QMainWindow):
         if result == 2:
             self.load_project()
         elif result == QDialog.DialogCode.Accepted:
-            self.preferences = dialog.value()
+            preferences = dialog.value()
+            if preferences.engine != self.preferences.engine and not self.worker:
+                from .startup import ensure_model
+                if not ensure_model(self, self.inference, preferences.engine, preferences.theme):
+                    preferences.engine = self.preferences.engine
+            self.preferences = preferences
             apply_theme(self.preferences)
             with QSignalBlocker(self.theme_toggle):self.theme_toggle.setChecked(self.preferences.theme=='dark')
             self.player.setPlaybackRate(self.preferences.playback_rate)
@@ -873,6 +878,9 @@ class MainWindow(QMainWindow):
             if self.workspace.path is None:
                 if not self.save_project():
                     return
+        from .startup import ensure_model
+        if not ensure_model(self, self.inference, self.preferences.engine, self.preferences.theme):
+            return
         if has_previous_work and self.workspace.path is not None:
             if not self.workspace.new_work():return
         count = self.speaker_count.value() if self.speaker_mode.currentData() == "fixed" else None
@@ -910,6 +918,9 @@ class MainWindow(QMainWindow):
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
                 return
+        from .startup import ensure_model
+        if not ensure_model(self, self.inference, saved, self.preferences.theme):
+            return
         self._retranscription_edits={s.id:deepcopy(s) for s in self.doc.segments if s.revision_unmatched}
         self._retranscription_map={}
         config=dict(audio=self.doc.audio_path,key=signature['engine'],language=signature['language'],
@@ -1164,7 +1175,13 @@ def main(*, light=False):
         inference = ResidentService()
         apply_theme(preferences)
         splash = StartupDialog(inference, preferences.engine, theme=preferences.theme)
-        if splash.exec() != QDialog.DialogCode.Accepted:
+        prepared = splash.exec()
+        if prepared == 2:
+            splash.worker.wait()
+            preferences.engine = 'moss'
+            splash = StartupDialog(inference, preferences.engine, theme=preferences.theme)
+            prepared = splash.exec()
+        if prepared != QDialog.DialogCode.Accepted:
             inference.close(force=True)
             return
     from .workbench import Workbench

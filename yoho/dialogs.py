@@ -19,7 +19,12 @@ class SettingsDialog(QDialog):
         self.color_buttons={}
         form = QFormLayout()
         self.engine = QComboBox()
-        self.engine.addItem("통합 · MOSS (음성·화자 함께 분석)", "moss")
+        from .moss_mlx import offered
+        if offered():
+            self.engine.addItem('통합 · MOSS Apple GPU (MLX)', 'moss-mlx')
+            self.engine.addItem('통합 · MOSS 호환 모드', 'moss')
+        else:
+            self.engine.addItem('통합 · MOSS (음성·화자 함께 분석)', 'moss')
         self.engine.addItem("빠르게 · Whisper turbo", "turbo")
         self.engine.setCurrentIndex(self.engine.findData(preferences.engine))
         if not light:

@@ -1,0 +1,14 @@
+# Native Apple Silicon MOSS, installed alongside requirements-portable.lock.txt.
+mlx-audio==0.6.9
+mlx==0.32.4
+mlx-metal==0.32.4
+certifi==2026.11.20
+cffi==2.1.1
+charset-normalizer==3.5.3
+miniaudio==1.73
+pycparser==3.12
+requests==2.34.2
+scipy==1.18.1
+sentencepiece==0.2.3
+sounddevice==0.5.6
+urllib3==2.8.0

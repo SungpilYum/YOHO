@@ -36,7 +36,7 @@ def verify_models(app):
     model_root = app / 'Contents/Resources/models'
     lock = json.loads((ROOT / 'models.lock.json').read_text(encoding='utf-8'))
     count = 0
-    for key in ('turbo', 'diarization', 'moss'):
+    for key in ('turbo', 'diarization', 'moss', 'moss-mlx'):
         component = lock['models'][key]
         directory = model_root / Path(component['directory']).name
         required = {**component['manifest']['files'], **component.get('extra_files', {})}
@@ -124,6 +124,16 @@ def verify(image):
                 if not data.get('ok'):
                     raise RuntimeError(filename + ': ' + data.get('traceback', str(data)))
                 print(filename, json.dumps(data, ensure_ascii=False), flush=True)
+            env.update(YOHO_DEVICE='auto', YOHO_RESIDENT_ENGINE='moss-mlx',
+                       YOHO_RESIDENT_EXPECT_DEVICE='mlx', YOHO_RESIDENT_CHECK_SWITCH='1')
+            report = reports / 'resident-mlx.json'
+            run([executable, '--resident-smoke', sample.resolve(), Path(folder) / 'resident-mlx', report],
+                env=env, timeout=900)
+            mlx_result = json.loads(report.read_text(encoding='utf-8'))
+            if not mlx_result.get('ok') or not mlx_result.get('model_switch_prepared'):
+                raise RuntimeError('Frozen Apple GPU MOSS verification failed: ' + str(mlx_result))
+            env.pop('YOHO_RESIDENT_ENGINE')
+            env.pop('YOHO_RESIDENT_CHECK_SWITCH')
             probe = run([sys.executable, '-c', 'import torch; print(torch.backends.mps.is_available())'],
                         capture_output=True, text=True)
             mps_available = probe.stdout.strip() == 'True'
@@ -154,10 +164,24 @@ def verify(image):
                 'bundled_models_verified': model_files, 'read_only_image_launch': True,
                 'ad_hoc_signature_valid': True, 'physical_m2_tested': False,
                 'frozen_mps': 'passed' if mps_available else 'unavailable_on_runner',
+                'frozen_mlx': 'passed', 'model_switch_prepared': True,
                 'whisper_metal': os.environ.get('YOHO_MAC_WHISPER_METAL') == '1',
             }, indent=2), encoding='utf-8')
         finally:
             run(['hdiutil', 'detach', mount])
+
+
+def validate_mlx(report):
+    data = json.loads(report.read_text(encoding='utf-8'))
+    language = data.get('language')
+    comparison = data.get('comparison', {})
+    unit = 'character' if language == 'ko' else 'word'
+    if (not data.get('ok') or data.get('device') != 'mlx'
+            or language == 'en' and not comparison.get('same_speaker_count')
+            or any(run['used_window_recovery'] for run in data.get('runs', ()))
+            or comparison.get(f'gpu_{unit}_errors', float('inf'))
+            > comparison.get(f'mps_{unit}_errors', 0) + max(1, comparison.get('reference_units', 0) * .04)):
+        raise RuntimeError('Apple GPU MOSS validation failed: ' + str(data))
 
 
 def validate_whisper_acceleration(report):
@@ -173,7 +197,8 @@ def validate_whisper_acceleration(report):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['package', 'verify', 'check-whisper'])
+    parser.add_argument('command', choices=['package', 'verify', 'check-whisper', 'check-mlx'])
     parser.add_argument('path', type=Path)
     args = parser.parse_args()
-    {'package': package, 'verify': verify, 'check-whisper': validate_whisper_acceleration}[args.command](args.path)
+    {'package': package, 'verify': verify, 'check-whisper': validate_whisper_acceleration,
+     'check-mlx': validate_mlx}[args.command](args.path)

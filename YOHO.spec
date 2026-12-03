@@ -26,6 +26,16 @@ if os.environ.get("YOHO_BUILD_SPEAKER_CUDA") == "1":
 if os.environ.get("YOHO_BUILD_MODEL_ROOT"):
     import yoho.engine as build_engine
     build_engine.model_root = lambda: Path(os.environ["YOHO_BUILD_MODEL_ROOT"])
+if sys.platform == 'darwin':
+    from yoho.moss_mlx import ready as mlx_ready, model_path as mlx_path
+    if not mlx_ready():
+        raise RuntimeError('Run python bootstrap.py setup to prepare Apple GPU MOSS')
+    for package in ('mlx', 'mlx_audio.stt.models.moss_transcribe_diarize'):
+        d, b, h = collect_all(package)
+        datas += d
+        binaries += b
+        hiddenimports += h
+    datas.extend((str(path), 'models/moss-mlx') for path in mlx_path().iterdir() if path.is_file())
 from yoho.engine import model_path, ready, MODEL_FILES
 if not ready():
     raise RuntimeError("Run scripts/prepare_model.py before building")

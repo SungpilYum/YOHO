@@ -15,7 +15,8 @@ def main():
         files={p.relative_to(root).as_posix():{'size':p.stat().st_size,'sha256':digest(p)}
             for p in sorted(root.rglob('*')) if p.is_file() and p!=manifest}
         variant='core-cuda-cpu' if (root/'_internal/torch/lib/torch_cuda.dll').is_file() else 'core-cpu'
-        manifest.write_text(json.dumps({'version':'0.11.0','variant':variant,'files':files},indent=2),encoding='utf-8')
+        from yoho import __version__
+        manifest.write_text(json.dumps({'version':__version__,'variant':variant,'files':files},indent=2),encoding='utf-8')
         print(f'Created manifest: {len(files)} files')
     else:
         data=json.loads(manifest.read_text(encoding='utf-8'))

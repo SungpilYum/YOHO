@@ -50,7 +50,7 @@ def publish_snapshot(checkpoint, doc, events, read_ack):
         raise TimeoutError('진행 파일 읽기 응답이 지연되었습니다.')
 
 
-def transcribe_job(config, events, cancel, checkpoint, *, read_ack=None, report_cache=False):
+def transcribe_job(config, events, cancel, checkpoint, *, read_ack=None, report_cache=False, prepared_device=None):
     from . import engine
     from .runtime import MPSExecutionError
     from .whisper_backend import WhisperAcceleratorError, release_accelerator
@@ -73,14 +73,14 @@ def transcribe_job(config, events, cancel, checkpoint, *, read_ack=None, report_
                     status=lambda v:events.put(('status',v)),progress=lambda v:events.put(('progress',v)),
                     speaker_progress=lambda stage, value: events.put(('speaker_progress', (stage, value))),
                     execution=lambda *value: events.put(('execution', value)),
-                    whisper_device='cpu' if whisper_cpu_retry else None,
+                    whisper_device='cpu' if whisper_cpu_retry else prepared_device if config['key'] == 'turbo' else None,
                     cancel=cancel,partial=publish,**({'resume':current} if current and current.resume_data else {}))
                 publish(doc)
                 info = None
                 if report_cache:
                     from .runtime import cache_stats
                     info = {'moss_model_loads': sum(count for key, count in cache_stats().items()
-                                                   if isinstance(key, tuple) and key[0] == 'moss')}
+                                                   if isinstance(key, tuple) and key[0] in ('moss', 'moss-mlx'))}
                 events.put(('result', info))
                 return
             except WhisperAcceleratorError as error:
@@ -89,6 +89,8 @@ def transcribe_job(config, events, cancel, checkpoint, *, read_ack=None, report_
                 whisper_cpu_retry = True
                 failed_whisper_device = error.device
             except Exception as exc:
+                if config['key'] == 'moss-mlx':
+                    raise
                 mps_error = isinstance(exc, MPSExecutionError)
                 keep_gpu = os.environ.get('YOHO_SPEAKER_PROVIDER') in ('cuda', 'coreml')
                 if attempt == (1 if keep_gpu else 2) or not (mps_error or isinstance(exc, MemoryError) or 'out of memory' in str(exc).lower()):
@@ -96,6 +98,8 @@ def transcribe_job(config, events, cancel, checkpoint, *, read_ack=None, report_
             # Leave the exception scope before releasing model references held by its traceback.
             if has_published:
                 current = decode_document(checkpoint.read_text(encoding='utf-8'))
+            if report_cache:
+                events.put(('model_invalidated', None))
             if failed_whisper_device:
                 release_accelerator(failed_whisper_device)
                 events.put(('status', 'Whisper GPU 실행에 실패해 저장된 위치부터 CPU로 이어서 처리합니다…'))
@@ -168,6 +172,8 @@ class TranscriptionWorker(Worker):
                     getattr(self, kind).emit(*value)
                 elif kind == 'cancelled':
                     self.cancelled.emit()
+                elif kind == 'model_invalidated':
+                    service.prepared_key = None
                 else:
                     getattr(self,kind).emit(value)
                 if stopped:break

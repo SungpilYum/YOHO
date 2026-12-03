@@ -103,13 +103,13 @@ def transcription_prompt(language, num_speakers=None, hotwords='', repair=False)
 
 def transcribe(audio, language, num_speakers, hotwords, status, progress, cancel,
                partial=lambda _: None, resume=None, speaker_progress=None,
-               execution=lambda *_: None, profile=lambda *_: None):
+               execution=lambda *_: None, profile=lambda *_: None, key='moss'):
     from .speaker_process import SpeakerSession
     stage = speaker_progress or (lambda *_: None)
     report = (lambda p: stage('analyze', p)) if speaker_progress else None
     with SpeakerSession(cancel, report) as session:
         return _transcribe(audio, language, num_speakers, hotwords, status, progress, cancel,
-                           partial, session, resume, stage, execution, profile)
+                           partial, session, resume, stage, execution, profile, key)
 
 
 def prepare_model(device, dtype, report=lambda *_: None):
@@ -174,7 +174,7 @@ def warmup_model(device, dtype, report):
 
 def _transcribe(audio, language, num_speakers, hotwords, status, progress, cancel, partial, executor,
                 resume=None, speaker_progress=lambda *_: None, execution=lambda *_: None,
-                profile=lambda *_: None):
+                profile=lambda *_: None, key='moss'):
     from .engine import check_cancel
     from .speaker_process import speaker_provider
     from faster_whisper.vad import get_speech_timestamps, VadOptions
@@ -182,9 +182,16 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
     from transformers import StoppingCriteria, StoppingCriteriaList
     from .runtime import accelerator_call, cached_model, device_spec, move_inputs, load_audio
     check_cancel(cancel)
-    p = model_path()
-    device, dtype = device_spec()
-    device_label = {"cuda": "GPU (CUDA)", "mps": "GPU (Apple Metal)", "cpu": "CPU"}[device]
+    use_mlx = key == 'moss-mlx'
+    if use_mlx:
+        from . import moss_mlx
+        device, dtype = 'mlx', None
+        identity = f'{moss_mlx.MODEL_REPO}@{moss_mlx.MODEL_REVISION}'
+    else:
+        device, dtype = device_spec()
+        identity = f'{MODEL_REPO}@{MODEL_REVISION}'
+    device_label = {'cuda': 'GPU (CUDA)', 'mps': 'GPU (Apple Metal)',
+                    'mlx': 'Apple GPU (MLX)', 'cpu': 'CPU'}[device]
     check_cancel(cancel)
     status("녹음을 읽고 발화 구간을 찾는 중…")
     started = perf_counter()
@@ -194,11 +201,11 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
     started = perf_counter()
     speech = get_speech_timestamps(samples, VadOptions(min_silence_duration_ms=350), sampling_rate=16000)
     profile('vad', perf_counter() - started)
-    doc = Transcript(str(Path(audio).resolve()), model=f"{MODEL_REPO}@{MODEL_REVISION}", language=language or "auto",
+    doc = Transcript(str(Path(audio).resolve()), model=identity, language=language or "auto",
         speaker_mode="auto" if num_speakers is None else "fixed", requested_speakers=num_speakers,
-        detected_speakers=0, diarization_model=f"MOSS joint SATS@{MODEL_REVISION}", processing_state="transcribing")
+        detected_speakers=0, diarization_model=f"MOSS joint SATS · {identity}", processing_state="transcribing")
     from .resume import signature,prepare
-    doc=prepare(doc,signature(audio,'moss',language,num_speakers,hotwords),resume)
+    doc=prepare(doc,signature(audio,key,language,num_speakers,hotwords),resume)
     doc.resume_data['duration']=duration
     if not speech:
         doc.processing_state = "complete"
@@ -234,7 +241,7 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
         status("긴 녹음의 화자 연결을 분석하는 중…")
         speaker_future = submit_speakers()
     else:
-        execution('speakers', 'moss', device)
+        execution('speakers', key, device)
         speaker_progress('joint', -1)
     groups=[]
     linked_count = 0
@@ -253,18 +260,22 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
     partial(doc)
     status(f"정밀 분석 모델 준비 중 · {device_label}…")
     started = perf_counter()
-    model, tokenizer, processor = prepare_model(device, dtype)
+    if use_mlx:
+        model = moss_mlx.prepare_model()
+    else:
+        model, tokenizer, processor = prepare_model(device, dtype)
     profile('model_prepare', perf_counter() - started)
-    execution('asr', 'moss', device)
+    execution('asr', key, device)
     prompt = transcription_prompt(language, num_speakers, hotwords)
     class Stop(StoppingCriteria):
         def __call__(self, input_ids, scores, **kwargs):
             return cancel.is_set()
-    messages = [{"role": "user", "content": [{"type": "audio", "audio": "local"}, {"type": "text", "text": prompt}]}]
-    rendered = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+    if not use_mlx:
+        messages = [{"role": "user", "content": [{"type": "audio", "audio": "local"}, {"type": "text", "text": prompt}]}]
+        rendered = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
     optimized = device == "cuda" and os.environ.get("YOHO_MOSS_DECODER", "graph") != "reference"
     from .fast_decode import GreedyGraphDecoder, left_pad_inputs
-    decoder = cached_model(("moss_decoder", str(p), device), lambda: GreedyGraphDecoder(model)) if optimized else None
+    decoder = cached_model(("moss_decoder", str(model_path()), device), lambda: GreedyGraphDecoder(model)) if optimized else None
     from .transcription_recovery import WindowOutputError, recover_window
     recovered_windows = 0
     batch_size = 2 if optimized else 1
@@ -272,6 +283,12 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
         batch_size = 1
 
     def reference_decode(chunk, repair=False):
+        if use_mlx:
+            started = perf_counter()
+            ml_prompt = transcription_prompt(language, num_speakers, hotwords, repair=True) if repair else prompt
+            output = moss_mlx.decode(model, chunk, ml_prompt, cancel)
+            profile('asr_decode', perf_counter() - started)
+            return output
         text = rendered
         if repair:
             retry_messages = [{"role": "user", "content": [{"type": "audio", "audio": "local"},
@@ -346,10 +363,10 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
                 started = perf_counter()
                 parts = recover_window(chunks[row], language, hotwords, relative_turns, cancel)
                 profile('window_recovery', perf_counter() - started)
-                execution('asr', 'moss', device)
+                execution('asr', key, device)
                 recovered_windows += 1
                 from .engine import MODEL_REPO as RECOVERY_REPO, MODEL_REVISION as RECOVERY_REVISION
-                doc.model = f"{MODEL_REPO}@{MODEL_REVISION} + {RECOVERY_REPO}@{RECOVERY_REVISION} (구간 복구 {recovered_windows}개)"
+                doc.model = f"{identity} + {RECOVERY_REPO}@{RECOVERY_REVISION} (구간 복구 {recovered_windows}개)"
             for segment in parts:
                 segment.start += start
                 segment.end += start

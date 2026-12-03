@@ -33,9 +33,11 @@ def run(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('audio', type=Path)
     parser.add_argument('report', type=Path)
-    parser.add_argument('--device', choices=['cpu', 'mps', 'cuda'], required=True)
-    parser.add_argument('--model', choices=['moss', 'turbo'], default='moss')
-    parser.add_argument('--compare-cpu', action='store_true')
+    parser.add_argument('--device', choices=['cpu', 'mps', 'mlx', 'cuda'], required=True)
+    parser.add_argument('--model', choices=['moss', 'moss-mlx', 'turbo'], default='moss')
+    comparison = parser.add_mutually_exclusive_group()
+    comparison.add_argument('--compare-cpu', action='store_true')
+    comparison.add_argument('--compare-mps', action='store_true')
     parser.add_argument('--reference', type=Path)
     parser.add_argument('--runs', type=int, choices=[1, 2], default=2)
     parser.add_argument('--speaker-provider', choices=['cpu', 'cuda', 'coreml'], default='cpu')
@@ -55,10 +57,12 @@ def run(argv):
         with args.audio.open('rb') as audio:
             result['audio_sha256'] = hashlib.file_digest(audio, 'sha256').hexdigest()
         baseline = None
-        if args.compare_cpu:
+        if args.compare_cpu or args.compare_mps:
             from .speaker_process import close_speaker_worker
             from .runtime import clear_models
-            baseline, cpu_doc = measure(args, 'cpu')
+            baseline_device = 'mps' if args.compare_mps else 'cpu'
+            baseline_key = 'moss' if args.model == 'moss-mlx' else args.model
+            baseline, baseline_doc = measure(args, baseline_device, baseline_key)
             close_speaker_worker()
             clear_models()
         acceleration, gpu_doc = measure(args, args.device)
@@ -67,22 +71,22 @@ def run(argv):
             def dialogue(doc):
                 return re.sub(r'[^\w]+', '', ' '.join(s.text for s in doc.segments).casefold())
 
-            original, accelerated = dialogue(cpu_doc), dialogue(gpu_doc)
+            original, accelerated = dialogue(baseline_doc), dialogue(gpu_doc)
             similarity = SequenceMatcher(None, original, accelerated, autojunk=False).ratio()
-            result['cpu'] = baseline
+            result[baseline_device] = baseline
             result['comparison'] = {
                 'elapsed_speedup': round(baseline['runs'][-1]['total_s'] / acceleration['runs'][-1]['total_s'], 3),
                 'asr_speedup': round(baseline['runs'][-1]['stages_s']['asr_decode'] /
                                      acceleration['runs'][-1]['stages_s']['asr_decode'], 3),
                 'normalized_text_similarity': round(similarity, 4),
-                'same_speaker_count': cpu_doc.detected_speakers == gpu_doc.detected_speakers,
-                'same_language': cpu_doc.language == gpu_doc.language,
+                'same_speaker_count': baseline_doc.detected_speakers == gpu_doc.detected_speakers,
+                'same_language': baseline_doc.language == gpu_doc.language,
             }
             if args.reference:
                 tokens = normalized_characters if args.language == 'ko' else normalized_words
                 expected = tokens(args.reference.read_text(encoding='utf-8'))
                 unit = 'character' if args.language == 'ko' else 'word'
-                for label, doc in (('cpu', cpu_doc), ('gpu', gpu_doc)):
+                for label, doc in ((baseline_device, baseline_doc), ('gpu', gpu_doc)):
                     recognized = tokens(' '.join(segment.text for segment in doc.segments))
                     result['comparison'][f'{label}_{unit}_errors'] = edit_distance(expected, recognized)
                 result['comparison']['reference_units'] = len(expected)
@@ -110,7 +114,8 @@ def edit_distance(reference, recognized):
     return previous[-1]
 
 
-def measure(args, device):
+def measure(args, device, key=None):
+    key = key or args.model
     os.environ['YOHO_DEVICE'] = device
     os.environ['YOHO_SPEAKER_PROVIDER'] = args.speaker_provider
     started = time.perf_counter()
@@ -120,17 +125,23 @@ def measure(args, device):
     from .runtime import device_spec
     from .whisper_backend import preferred_device
 
-    if args.model == 'moss':
+    if key == 'moss-mlx':
+        from .moss_mlx import MODEL_REVISION as revision
+        import mlx.core as mx
+        actual, dtype = ('mlx' if mx.metal.is_available() else 'unavailable'), 'int8 decoder / bf16 audio'
+    elif key == 'moss':
         actual, dtype = device_spec()
+        revision = moss_revision
     else:
         actual = preferred_device()
         dtype = {'cuda': 'int8_float16', 'cpu': 'int8', 'mps': 'float16'}[actual]
+        revision = whisper_revision
     if actual != device:
         raise RuntimeError(f'Requested {device}, but this environment selected {actual}')
     initialization = time.perf_counter() - started
     data = dict(device=actual, dtype=str(dtype), hardware=hardware_name(actual, torch),
                 platform=platform.platform(), torch=torch.__version__,
-                model_revision=moss_revision if args.model == 'moss' else whisper_revision,
+                model_revision=revision,
                 language=args.language, speaker_provider=args.speaker_provider,
                 speakers=2, initialization_s=round(initialization, 3), runs=[])
     for name in ('cold', 'warm')[:args.runs]:
@@ -150,9 +161,9 @@ def measure(args, device):
         def execution(phase, model, device):
             backends[phase] = {'model': model, 'device': device}
 
-        doc = transcribe_session(args.audio, key=args.model, language=args.language, num_speakers=2,
+        doc = transcribe_session(args.audio, key=key, language=args.language, num_speakers=2,
                                  expressions=False, partial=partial, profile=profile, execution=execution,
-                                 whisper_device=actual if args.model == 'turbo' else None)
+                                 whisper_device=actual if key == 'turbo' else None)
         elapsed = time.perf_counter() - started
         duration = doc.resume_data.get('duration', 0)
         if first_row is None or not duration or not doc.resume_data.get('complete'):

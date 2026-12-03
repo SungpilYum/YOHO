@@ -1205,7 +1205,12 @@ class Workbench(QMainWindow, LibraryActions):
         if result == 2:
             self.pick_file(self.open_saved, work_only=True)
         elif result == QDialog.DialogCode.Accepted:
-            self.preferences = type(self.preferences)(**asdict(dialog.value()))
+            preferences = dialog.value()
+            if preferences.engine != self.preferences.engine and not any(pane.worker for pane in self.panes()):
+                from .startup import ensure_model
+                if not ensure_model(self, self.inference, preferences.engine, preferences.theme):
+                    preferences.engine = self.preferences.engine
+            self.preferences = preferences
             for pane in self.panes():
                 pane.preferences = self.preferences
             self.set_preview_theme(self.preferences.theme)

@@ -1,13 +1,18 @@
-from dataclasses import dataclass, asdict, fields
+from dataclasses import dataclass, asdict, field, fields
 import json
 import re
 from platformdirs import user_config_path
 from .domain import atomic_write
 
 
+def default_engine():
+    from .moss_mlx import offered
+    return 'moss-mlx' if offered() else 'moss'
+
+
 @dataclass
 class Preferences:
-    engine: str = "moss"
+    engine: str = field(default_factory=default_engine)
     language: str = "ko"
     hotwords: str = ""
     playback_rate: float = 1.0
@@ -32,10 +37,14 @@ class Preferences:
             p = cls(**{f.name: data[f.name] for f in fields(cls) if f.name in data})
             if p.theme not in ('light','dark'):p.theme='light'
             defaults=cls()
+            if p.engine == 'moss' and defaults.engine == 'moss-mlx' and not data.get('engine_choice_saved'):
+                p.engine = defaults.engine
+            if p.engine == 'moss-mlx' and defaults.engine != 'moss-mlx':
+                p.engine = defaults.engine
             for name in ('light_ai','light_user','dark_ai','dark_user'):
                 if not isinstance(getattr(p,name),str) or not re.fullmatch(r'#[0-9a-fA-F]{6}',getattr(p,name)):
                     setattr(p,name,getattr(defaults,name))
-            if p.engine not in ("moss", "turbo") or p.language not in ("ko", "en", ""):
+            if p.engine not in ('moss', 'moss-mlx', 'turbo') or p.language not in ('ko', 'en', ''):
                 return cls()
             if not isinstance(p.hotwords, str) or p.playback_rate not in (.5, .75, 1., 1.25, 1.5, 2.):
                 return cls()
@@ -52,4 +61,6 @@ class Preferences:
     def save(self):
         path = self.path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write(path, json.dumps(asdict(self), ensure_ascii=False, indent=2))
+        data = asdict(self)
+        data['engine_choice_saved'] = True
+        atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2))

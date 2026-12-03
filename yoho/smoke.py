@@ -183,7 +183,9 @@ def run(audio: Path, report: Path):
             time.sleep(.02)
         assert player.position() > 5100, f"Playback did not advance: {player.errorString()}"
         player.pause()
-        if key == "moss":
+        if key == 'moss-mlx':
+            from .moss_mlx import model_path as active_model_path, MODEL_REVISION as active_revision
+        elif key == "moss":
             from .moss import model_path as active_model_path, MODEL_REVISION as active_revision
         else:
             active_model_path, active_revision = model_path, MODEL_REVISION

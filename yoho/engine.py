@@ -97,11 +97,11 @@ def transcribe(audio: Path, key="turbo", language="ko", status=lambda _: None,
     validate_count(num_speakers)
     cancel = cancel or Event()
     check_cancel(cancel)
-    if key == "moss":
+    if key in ('moss', 'moss-mlx'):
         from .moss import transcribe as transcribe_moss
         return transcribe_moss(audio, language, num_speakers, hotwords, status, progress, cancel,
                                partial=partial, resume=resume, speaker_progress=speaker_progress,
-                               execution=execution, profile=profile)
+                               execution=execution, profile=profile, key=key)
     if not ready(key):
         raise ValueError("동봉 모델 파일이 없거나 손상되었습니다. YOHO 설치 프로그램으로 다시 설치하세요.")
     if not audio.is_file():

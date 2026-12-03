@@ -10,24 +10,29 @@ from PySide6.QtCore import QThread, Signal
 def prepare_engine(key, report):
     from .runtime import device_spec
 
+    if key == 'moss-mlx':
+        from .moss_mlx import warmup_model
+        warmup_model(report)
+        return 'mlx'
     if key == 'turbo':
         from .engine import prepare_whisper
         from .whisper_backend import preferred_device
         device = preferred_device()
-        report(20, 'Whisper 모델을 준비하는 중…')
+        report(-1, 'Whisper 가중치를 메모리에 올리는 중…', device)
         try:
             prepare_whisper(device)
         except (ImportError, OSError, RuntimeError, MemoryError, IndexError):
             if device == 'cpu':
                 raise
             device = 'cpu'
+            report(-1, 'CPU에서 Whisper를 준비하는 중…', device)
             prepare_whisper(device)
         return device
 
     from .moss import warmup_model
     report(8, 'CPU/GPU 실행 환경 확인 중…')
     device, dtype = device_spec()
-    warmup_model(device, dtype, report)
+    warmup_model(device, dtype, lambda value, label: report(value, label, device))
     return device
 
 
@@ -39,12 +44,14 @@ def serve(commands, events, cancel, shutdown, read_ack):
 
     configure_child()
     prepared_speakers = None
+    prepared_key = None
+    prepared_device = None
 
     def prepare_speakers(device):
         nonlocal prepared_speakers
         # Windows bundles CUDA; the Apple Silicon build uses Core ML for ONNX
         # speaker models and Metal for MOSS.
-        provider = {'cuda': 'cuda', 'mps': 'coreml'}.get(device, 'cpu')
+        provider = {'cuda': 'cuda', 'mps': 'coreml', 'mlx': 'coreml'}.get(device, 'cpu')
         if provider == 'cuda' and sys.platform != 'win32':
             provider = 'cpu'
         os.environ['YOHO_SPEAKER_PROVIDER'] = provider
@@ -59,14 +66,24 @@ def serve(commands, events, cancel, shutdown, read_ack):
                 continue
             if command == 'prepare':
                 try:
-                    device = prepare_engine(data, lambda value, label: events.put(('stage', (value, label))))
-                    events.put(('stage', (96, '화자 구분 모델을 준비하는 중…')))
-                    if data == 'turbo' and device == 'cpu':
-                        from .runtime import device_spec
-                        prepare_speakers(device_spec()[0])
-                    else:
-                        prepare_speakers(device)
-                    events.put(('ready', {'pid': os.getpid(), 'device': device,
+                    if sys.platform == 'darwin' and prepared_key not in (None, data):
+                        from .runtime import clear_models
+                        clear_models()
+                        if prepared_key == 'moss-mlx':
+                            from mlx.core import clear_cache
+                            clear_cache()
+                    prepared_key = None
+                    device = prepare_engine(data, lambda value, label, target='':
+                                            events.put(('stage', (value, label, target))))
+                    if prepared_speakers is None:
+                        events.put(('stage', (96, '화자 구분 모델을 준비하는 중…', device)))
+                        if data == 'turbo' and device == 'cpu':
+                            from .runtime import device_spec
+                            prepare_speakers(device_spec()[0])
+                        else:
+                            prepare_speakers(device)
+                    prepared_key, prepared_device = data, device
+                    events.put(('ready', {'pid': os.getpid(), 'device': device, 'key': data,
                                          'speaker_device': prepared_speakers,
                                          'model_loads': sum(cache_stats().values())}))
                 except Exception as error:
@@ -77,7 +94,8 @@ def serve(commands, events, cancel, shutdown, read_ack):
                     if prepared_speakers is None:
                         from .runtime import device_spec
                         prepare_speakers(device_spec()[0])
-                    transcribe_job(config, events, cancel, checkpoint, read_ack=read_ack, report_cache=True)
+                    transcribe_job(config, events, cancel, checkpoint, read_ack=read_ack, report_cache=True,
+                                   prepared_device=prepared_device if config['key'] == prepared_key else None)
                 except Exception as error:
                     events.put(('error', f'화자 모델을 준비하지 못했습니다: {error} · 저장된 구간은 유지됩니다.'))
                 finally:
@@ -104,6 +122,10 @@ class ResidentService:
         self.context = mp.get_context('spawn')
         self.target = target
         self.process = None
+        self.prepared_key = None
+
+    def is_prepared(self, key):
+        return self.prepared_key == key and self.process is not None and self.process.is_alive()
 
     def send(self, command, data):
         if self.process is None or not self.process.is_alive():
@@ -137,10 +159,11 @@ class ResidentService:
             channel.cancel_join_thread()
             channel.close()
         self.process = None
+        self.prepared_key = None
 
 
 class WarmupWorker(QThread):
-    stage = Signal(int, str)
+    stage = Signal(int, str, str)
     ready = Signal(dict)
     error = Signal(str)
 
@@ -160,8 +183,11 @@ class WarmupWorker(QThread):
                         raise RuntimeError(f'모델 준비 프로세스가 종료됐습니다 ({self.service.process.exitcode}).')
                     continue
                 if kind == 'stage':
-                    self.stage.emit(*payload)
+                    self.stage.emit(*(tuple(payload) + ('',) if len(payload) == 2 else payload))
                 elif kind == 'ready':
+                    if self.isInterruptionRequested():
+                        break
+                    self.service.prepared_key = self.key
                     self.ready.emit(payload)
                     return
                 elif kind == 'error':

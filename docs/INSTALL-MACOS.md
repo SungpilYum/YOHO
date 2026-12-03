@@ -1,6 +1,6 @@
-# YOHO 0.11.0 · Mac Apple Silicon
+# YOHO 0.11.1 · Mac Apple Silicon
 
-M1·M2·M3·M4 등 Apple Silicon Mac, macOS 14 Sonoma 이상을 대상으로 합니다. 기본 MOSS 전사 모델과 화자 구분 모델을 시작 화면에서 한 번 준비합니다. MPS가 사용 가능한 환경에서 MOSS는 Apple GPU의 Metal/MPS를 쓰고 화자 구분 모델은 Core ML로 실행합니다. Core ML은 연산을 GPU·Neural Engine·CPU에 배치합니다. MPS를 사용할 수 없는 환경은 CPU를 선택합니다. 완료한 구간은 저장되며 선택 AI 비언어 모델은 별도입니다.
+M1·M2·M3·M4 등 Apple Silicon Mac, macOS 14 Sonoma 이상을 대상으로 합니다. 새 작업의 기본 모델은 Apple GPU에서 실행되는 MOSS MLX입니다. 화자 연결에는 기존 Core ML 모델을 사용합니다. 설정에서 전사 모델을 바꾸면 준비창이 열리고, 중단된 전사는 작업에 저장된 모델로 이어서 진행합니다. 전사 모델과 화자 모델은 설치본에 들어 있습니다.
 
 ## 다운로드와 설치
 
@@ -23,7 +23,7 @@ AI 글과 사용자 수정 글의 색, 라이트·다크 모드는 설정에서 
 
 ## 성능과 검증 범위
 
-변환 상태에 `GPU (Apple Metal)`이 나오면 MOSS가 Apple GPU를 사용 중입니다. 화자 구분은 시작 화면에서 준비한 모델을 계속 재사용합니다. 완료된 대사부터 표시하고 화자 연결은 별도로 마무리합니다.
+변환 상태에 `Apple GPU (MLX)`가 나오면 기본 MOSS가 Apple GPU를 사용 중입니다. 호환 MOSS의 GPU 실행은 `Apple Metal`로 표시합니다. 완료된 대사부터 표시하고 화자 연결은 별도로 마무리합니다.
 
 GitHub의 Apple Silicon macOS 환경에서 회귀 검사와 배포 앱의 오프라인 음성 변환·재생·편집·저장 복구를 검사한 뒤 배포합니다. CI에서 Metal GPU를 사용할 수 있는 경우 실제 MOSS GPU 변환도 검사합니다. 배포 페이지의 `VALIDATION-MACOS.json`에서 `frozen_mps` 결과를 확인할 수 있습니다. 실제 M2 기기에서의 속도는 아래 방식으로 비교할 수 있습니다.
 
@@ -32,7 +32,7 @@ GitHub의 Apple Silicon macOS 환경에서 회귀 검사와 배포 앱의 오프
 [공개 16초 2인 대화 샘플](https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/a8055d6daef723a6a4ecf4de233708575bf4994f/1-two-speakers-en.wav)을 다운로드 폴더에 `1-two-speakers-en.wav`로 받으세요. 앱을 응용 프로그램에 복사한 후 터미널에서 실행합니다.
 
 ```bash
-/Applications/YOHO.app/Contents/MacOS/YOHO --benchmark-moss ~/Downloads/1-two-speakers-en.wav ~/Desktop/yoho-m2.json --device mps
+/Applications/YOHO.app/Contents/MacOS/YOHO --benchmark-moss ~/Downloads/1-two-speakers-en.wav ~/Desktop/yoho-m2.json --model moss-mlx --device mlx --compare-mps
 ```
 
-같은 명령에서 `--device cpu`와 다른 결과 파일명을 지정하면 같은 Mac의 CPU 실행과 비교할 수 있습니다. 보고서에는 사용 장치·정밀도·샘플 SHA-256·첫 실행과 모델 재사용 시의 첫 대사 및 전체 시간이 들어갑니다. 축어록 본문은 보고서에 기록하지 않습니다. 요청한 GPU를 사용할 수 없으면 실패를 기록하므로 CPU 결과가 GPU 결과로 표시되지 않습니다.
+보고서에는 같은 Mac에서 기존 MPS와 MLX를 비교한 첫 대사와 전체 시간, 사용 장치, 정밀도, 샘플 SHA-256이 들어갑니다. 축어록 본문은 보고서에 기록하지 않습니다. 요청한 GPU를 사용할 수 없으면 실패를 기록합니다.

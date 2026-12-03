@@ -77,6 +77,72 @@
         }
       }
     },
+    "moss-mlx": {
+      "directory": "models/moss-mlx",
+      "url": "https://huggingface.co/Maxkuo/MOSS-Transcribe-Diarize-mlx-q8/resolve/395eb8ac8b47a61c3a91a6e883a19ef4ab064c2c",
+      "manifest": {
+        "repo": "Maxkuo/MOSS-Transcribe-Diarize-mlx-q8",
+        "revision": "395eb8ac8b47a61c3a91a6e883a19ef4ab064c2c",
+        "files": {
+          "README.md": {
+            "size": 2981,
+            "sha256": "38272b793d68829332382abca3d3020c50e468f714c7dafa92e77b97293c4f7a"
+          },
+          "added_tokens.json": {
+            "size": 707,
+            "sha256": "c0284b582e14987fbd3d5a2cb2bd139084371ed9acbae488829a1c900833c680"
+          },
+          "chat_template.jinja": {
+            "size": 4762,
+            "sha256": "8641466a16b184ebaf7c4903391e607cfd532ab937e81a64120628ab79d827f4"
+          },
+          "config.json": {
+            "size": 2893,
+            "sha256": "0371f3ef44fc4fc10a0f8debe5adadcfa2238c6264eec1aa0fa8754d414a6a68"
+          },
+          "generation_config.json": {
+            "size": 107,
+            "sha256": "e53a4b3ce4f944230cf1ca8fed0c42f4ff0d8c1443eaf98b5315d987334dd9e4"
+          },
+          "merges.txt": {
+            "size": 1671853,
+            "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"
+          },
+          "model.safetensors": {
+            "size": 1258427166,
+            "sha256": "6a1909445bfbde657b641456adf11a1287895217dcd79363be517173b9a287a9"
+          },
+          "model.safetensors.index.json": {
+            "size": 91435,
+            "sha256": "0946d5defb824aa93894eaf538cf8be50c7b35882689f469db42b5ee93fd411d"
+          },
+          "preprocessor_config.json": {
+            "size": 315,
+            "sha256": "ba2e601484abc80f4cded977f9a4fd4a53175b7d35c2f2511f0cfc3a32ad2499"
+          },
+          "processor_config.json": {
+            "size": 292,
+            "sha256": "a978c2dd54a65b576c3dae4b654fe9bcbac1184c6db2df0afb2c90fcdc872ae7"
+          },
+          "special_tokens_map.json": {
+            "size": 613,
+            "sha256": "76862e765266b85aa9459767e33cbaf13970f327a0e88d1c65846c2ddd3a1ecd"
+          },
+          "tokenizer.json": {
+            "size": 11423222,
+            "sha256": "bcf03774334462d6e34b5005cb11120a62275f146ee2953e68731ecdbce84fbb"
+          },
+          "tokenizer_config.json": {
+            "size": 503,
+            "sha256": "61d04c96104177240688396655ae3f7cf38ce2ea036db867a1d2b6883e27c3d5"
+          },
+          "vocab.json": {
+            "size": 2776833,
+            "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+          }
+        }
+      }
+    },
     "moss": {
       "directory": "models/moss",
       "prepare": "prepare_moss.py",

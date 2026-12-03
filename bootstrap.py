@@ -84,8 +84,11 @@ def ensure_environment(backend):
         print('Creating isolated environment:', folder, flush=True)
         venv.EnvBuilder(with_pip=True).create(folder)
     requirement = ROOT / ('requirements-windows.lock.txt' if os.name == 'nt' else 'requirements-portable.lock.txt')
+    mlx_requirements = ROOT / 'requirements-macos-mlx.lock.txt' if sys.platform == 'darwin' and platform.machine() == 'arm64' else None
     stamp = folder / 'yoho-setup.json'
     state = {'requirements': sha(requirement), 'backend': backend, 'torch': TORCH, 'python': list(sys.version_info[:2])}
+    if mlx_requirements:
+        state['mlx_requirements'] = sha(mlx_requirements)
     try:
         prepared = json.loads(stamp.read_text(encoding='utf-8')) == state
     except (OSError, ValueError):
@@ -98,7 +101,14 @@ def ensure_environment(backend):
                  'torch==' + TORCH + '+' + variant], env)
         else:
             run([python, '-m', 'pip', 'install', '--no-deps', '--index-url', 'https://pypi.org/simple', 'torch==' + TORCH], env)
-        run([python, '-m', 'pip', 'install', '--index-url', 'https://pypi.org/simple', '-r', requirement], env)
+        install = [python, '-m', 'pip', 'install', '--index-url', 'https://pypi.org/simple', '-r', requirement]
+        if mlx_requirements:
+            # Keep the Metal binaries compatible with the bundle's macOS 14 minimum.
+            wheels = folder / 'macos14-wheels'
+            run([python, '-m', 'pip', 'download', '--only-binary=:all:', '--no-deps',
+                 '--platform', 'macosx_14_0_arm64', '--dest', wheels, 'mlx==0.32.4', 'mlx-metal==0.32.4'], env)
+            install.extend(['-r', mlx_requirements, *sorted(wheels.glob('mlx*.whl'))])
+        run(install, env)
         stamp.write_text(json.dumps(state, indent=2), encoding='utf-8')
     run([python, '-m', 'pip', 'install', '--no-deps', '--no-build-isolation', '-e', ROOT], online_environment())
     return python
@@ -114,12 +124,17 @@ def model_valid(component):
 def ensure_models(python, expressions=False):
     lock = json.loads((ROOT / 'models.lock.json').read_text(encoding='utf-8'))
     keys = ['turbo', 'diarization', 'moss'] + (['sensevoice', 'qwen3'] if expressions else [])
+    if sys.platform == 'darwin' and platform.machine() == 'arm64':
+        keys.append('moss-mlx')
     prepared = set()
     for key in keys:
         component = lock['models'][key]
         print('Checking model:', key, flush=True)
         if not model_valid(component):
-            if component['prepare'] not in prepared:
+            if 'url' in component:
+                for name, info in component['manifest']['files'].items():
+                    download(component['url'] + '/' + name, ROOT / component['directory'] / name, info['sha256'])
+            elif component['prepare'] not in prepared:
                 run([python, ROOT / 'scripts' / component['prepare']], online_environment())
                 prepared.add(component['prepare'])
             if not model_valid(component):

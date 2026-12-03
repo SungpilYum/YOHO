@@ -117,3 +117,42 @@ def test_slow_checkpoint_read_delays_only_the_next_publish(tmp_path, monkeypatch
         release.set()
         worker.wait(16000)
         service.close(force=True)
+
+
+def fake_model_preparation(commands, events, cancel, shutdown, read_ack):
+    while not shutdown.is_set():
+        try:
+            command, key = commands.get(timeout=.1)
+        except Empty:
+            continue
+        assert command == 'prepare'
+        events.put(('stage', (-1, 'Loading weights', 'cpu')))
+        if key == 'bad':
+            events.put(('error', 'Model failed'))
+        else:
+            events.put(('ready', {'key': key, 'device': 'cpu'}))
+
+
+def test_switching_model_reuses_worker_and_failed_preparation_can_retry():
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QWidget
+    from yoho.startup import StartupDialog, ensure_model
+
+    app = QApplication.instance() or QApplication([])
+    parent = QWidget()
+    service = ResidentService(target=fake_model_preparation)
+    try:
+        assert ensure_model(parent, service, 'moss', 'light')
+        pid = service.process.pid
+        assert service.is_prepared('moss')
+        assert ensure_model(parent, service, 'moss', 'light')
+        assert ensure_model(parent, service, 'turbo', 'dark')
+        assert service.is_prepared('turbo') and service.process.pid == pid
+        dialog = StartupDialog(service, 'bad', parent=parent)
+        QTimer.singleShot(2000, dialog, dialog.reject)
+        assert dialog.exec() == StartupDialog.DialogCode.Rejected
+        assert dialog.stage_label.text() == 'Model failed'
+        assert not service.is_prepared('turbo')
+        assert ensure_model(parent, service, 'moss', 'light')
+    finally:
+        service.close(force=True)

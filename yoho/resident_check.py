@@ -24,16 +24,17 @@ def run(audio, root, report):
     result = {'ok': False}
     window = None
     try:
-        preferences = Preferences(language='en')
+        key = os.environ.get('YOHO_RESIDENT_ENGINE', 'moss')
+        preferences = Preferences(language='en', engine=key)
         apply_theme(preferences)
         started = time.monotonic()
-        splash = StartupDialog(service, 'moss', theme=preferences.theme)
+        splash = StartupDialog(service, key, theme=preferences.theme)
         assert not splash.logo.pixmap().isNull()
         assert splash.exec() == QDialog.DialogCode.Accepted, splash.detail.text()
         startup_time = time.monotonic() - started
         device = os.environ.get('YOHO_RESIDENT_EXPECT_DEVICE', 'cuda')
         assert splash.bar.value() == 100 and splash.prepared['device'] == device
-        assert splash.prepared['speaker_device'] == {'mps': 'coreml'}.get(device, device)
+        assert splash.prepared['speaker_device'] == {'mps': 'coreml', 'mlx': 'coreml'}.get(device, device)
         assert splash.prepared['model_loads'] == 1
         shell = Workbench(preferences=preferences, workspace_root=root, inference=service)
         shell.show()
@@ -97,12 +98,22 @@ def run(audio, root, report):
         # Ensure the transfer is self-contained apart from the colocated recording.
         assert window.workspace.save_copy(transfer)
         assert window.workspace.store.load(transfer)[0].segments[0].text == 'Full에서 교정한 내용'
+        switched = False
+        if os.environ.get('YOHO_RESIDENT_CHECK_SWITCH') == '1':
+            from .startup import ensure_model
+            assert ensure_model(shell, service, 'turbo', preferences.theme)
+            assert service.is_prepared('turbo') and service.process.pid == pid
+            assert ensure_model(shell, service, key, preferences.theme)
+            assert service.is_prepared(key) and service.process.pid == pid
+            assert window.doc.segments[0].text == 'Full에서 교정한 내용'
+            switched = True
         shell.close()
         assert service.process is None
         result.update(ok=True, startup_s=round(startup_time, 3), startup=splash.prepared, runs=runs,
                       transfer=str(transfer), original_audio=str(old_audio), shutdown_clean=True,
                       waveform=True, progress_card_visibility=True, font=FONT_FAMILY, rounded_speaker_control=True,
-                      new_work_action=True, wide_round_logo=True, resident_speaker_analysis=True)
+                      new_work_action=True, wide_round_logo=True, resident_speaker_analysis=True,
+                      model_switch_prepared=switched)
     except Exception:
         result['error'] = traceback.format_exc()
     finally:

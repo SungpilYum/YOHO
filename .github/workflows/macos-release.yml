@@ -5,7 +5,7 @@ on:
       release_tag:
         description: Existing Mac release tag pointing to this commit
         required: true
-        default: v0.11.0-macos.5
+        default: v0.11.1-macos
       draft_release:
         description: Keep the verified package in a draft GitHub release
         type: boolean
@@ -50,7 +50,7 @@ jobs:
           test "$(git rev-parse "$RELEASE_TAG^{commit}")" = "$(git rev-parse HEAD)"
           df -h .
           vm_stat
-      - name: Verify MOSS on Metal before packaging when the runner exposes a GPU
+      - name: Set up offline model files and optionally test Whisper Metal
         shell: bash
         run: |
           python bootstrap.py setup
@@ -64,13 +64,21 @@ jobs:
             "$python_path" run_yoho.py --benchmark-moss samples/korean-reference.flac build/verification/macos/whisper-korean.json --model turbo --device mps --compare-cpu --language ko --reference samples/korean-reference.txt
             "$python_path" scripts/macos_release.py check-whisper build/verification/macos/whisper-korean.json
           fi
-          mps="$($python_path -c 'import torch; print(torch.backends.mps.is_available())')"
-          if [ "$mps" = True ] && [ "$YOHO_MAC_WHISPER_METAL" != 1 ]; then
-            "$python_path" scripts/prepare_diarization_samples.py
-            mkdir -p build/verification/macos
-            "$python_path" run_yoho.py --benchmark-moss samples/1-two-speakers-en.wav build/verification/macos/mps-source.json --device mps
-            cat build/verification/macos/mps-source.json
-          fi
+      - name: Verify Apple GPU MOSS against the current MPS backend
+        if: ${{ !inputs.whisper_profile_only }}
+        shell: bash
+        run: |
+          python_path=.yoho-env/cpu/bin/python
+          "$python_path" scripts/prepare_diarization_samples.py
+          "$python_path" scripts/prepare_whisper_reference.py
+          mkdir -p build/verification/macos
+          for language in en ko; do
+            if [ "$language" = en ]; then sample=samples/1-two-speakers-en.wav; reference=samples/1-two-speakers-en.txt; else sample=samples/korean-reference.flac; reference=samples/korean-reference.txt; fi
+            report="build/verification/macos/moss-mlx-$language.json"
+            "$python_path" run_yoho.py --benchmark-moss "$sample" "$report" --model moss-mlx --device mlx --compare-mps --language "$language" --reference "$reference"
+            cat "$report"
+            "$python_path" scripts/macos_release.py check-mlx "$report"
+          done
       - name: Build complete offline app and disk image
         if: ${{ !inputs.whisper_profile_only }}
         run: python bootstrap.py build --installer
@@ -78,7 +86,7 @@ jobs:
         if: ${{ !inputs.whisper_profile_only }}
         shell: bash
         run: |
-          .yoho-env/cpu/bin/python scripts/macos_release.py verify dist/releases-macos/YOHO-0.11.0-macOS-AppleSilicon.dmg
+          .yoho-env/cpu/bin/python scripts/macos_release.py verify dist/releases-macos/YOHO-0.11.1-macOS-AppleSilicon.dmg
       - name: Retain small test reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -95,6 +103,8 @@ jobs:
         shell: bash
         run: |
           cp build/verification/macos/distribution.json dist/releases-macos/VALIDATION-MACOS.json
+          cp build/verification/macos/moss-mlx-en.json dist/releases-macos/MOSS-MLX-EN.json
+          cp build/verification/macos/moss-mlx-ko.json dist/releases-macos/MOSS-MLX-KO.json
           if [ -f build/verification/macos/mps-benchmark.json ]; then
             cp build/verification/macos/mps-benchmark.json dist/releases-macos/MPS-BENCHMARK.json
           fi
@@ -105,4 +115,4 @@ jobs:
           if [ "$DRAFT_RELEASE" = true ]; then
             flags+=(--draft)
           fi
-          gh release create "$RELEASE_TAG" dist/releases-macos/* --verify-tag --prerelease --latest=false "${flags[@]}" --title "YOHO 0.11.0 · Mac Apple Silicon" --notes-file docs/INSTALL-MACOS.md
+          gh release create "$RELEASE_TAG" dist/releases-macos/* --verify-tag --prerelease --latest=false "${flags[@]}" --title "YOHO 0.11.1 · Mac Apple Silicon" --notes-file docs/INSTALL-MACOS.md

@@ -6,8 +6,10 @@ from .workspace import fingerprint
 def signature(audio,key,language,count,hotwords):
     from .engine import MODEL_REVISION as whisper
     from .moss import MODEL_REVISION as moss
+    from .moss_mlx import MODEL_REVISION as mlx
+    revisions = {'moss': moss, 'moss-mlx': mlx, 'turbo': whisper}
     return {'format':1,'audio_sha256':fingerprint(audio).digest,'engine':key,
-        'revision':moss if key=='moss' else whisper,'language':language or '',
+        'revision':revisions[key],'language':language or '',
         'speakers':count,'hotwords':hotwords}
 
 
