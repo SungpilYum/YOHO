@@ -163,8 +163,9 @@ def verify(image):
 def validate_whisper_acceleration(report):
     result = json.loads(Path(report).read_text(encoding='utf-8'))
     comparison = result['comparison']
+    unit = 'character' if result['language'] == 'ko' else 'word'
     if not (result['ok'] and comparison['elapsed_speedup'] > 1
-            and comparison['gpu_word_errors'] <= comparison['cpu_word_errors']
+            and comparison[f'gpu_{unit}_errors'] <= comparison[f'cpu_{unit}_errors']
             and comparison['same_language'] and comparison['same_speaker_count']):
         raise RuntimeError('Whisper Metal speed and transcript checks failed: ' + str(comparison))
     print('Whisper Metal comparison:', json.dumps(comparison), flush=True)

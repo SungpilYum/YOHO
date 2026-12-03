@@ -14,6 +14,10 @@ on:
         description: Benchmark and include Whisper Metal only if the checks pass
         type: boolean
         default: false
+      whisper_profile_only:
+        description: Run the Whisper checks without preparing an installer
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -56,6 +60,9 @@ jobs:
             mkdir -p build/verification/macos
             "$python_path" run_yoho.py --benchmark-moss samples/1-two-speakers-en.wav build/verification/macos/whisper-source.json --model turbo --device mps --compare-cpu --reference samples/1-two-speakers-en.txt
             "$python_path" scripts/macos_release.py check-whisper build/verification/macos/whisper-source.json
+            "$python_path" scripts/prepare_whisper_reference.py
+            "$python_path" run_yoho.py --benchmark-moss samples/korean-reference.flac build/verification/macos/whisper-korean.json --model turbo --device mps --compare-cpu --language ko --reference samples/korean-reference.txt
+            "$python_path" scripts/macos_release.py check-whisper build/verification/macos/whisper-korean.json
           fi
           mps="$($python_path -c 'import torch; print(torch.backends.mps.is_available())')"
           if [ "$mps" = True ] && [ "$YOHO_MAC_WHISPER_METAL" != 1 ]; then
@@ -65,8 +72,10 @@ jobs:
             cat build/verification/macos/mps-source.json
           fi
       - name: Build complete offline app and disk image
+        if: ${{ !inputs.whisper_profile_only }}
         run: python bootstrap.py build --installer
       - name: Verify disk image, frozen offline ASR, editing, playback and crash recovery
+        if: ${{ !inputs.whisper_profile_only }}
         shell: bash
         run: |
           .yoho-env/cpu/bin/python scripts/macos_release.py verify dist/releases-macos/YOHO-0.11.0-macOS-AppleSilicon.dmg
@@ -79,6 +88,7 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
       - name: Publish verified Mac preview
+        if: ${{ !inputs.whisper_profile_only }}
         env:
           GH_TOKEN: ${{ github.token }}
           DRAFT_RELEASE: ${{ inputs.draft_release }}

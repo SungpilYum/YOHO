@@ -79,11 +79,13 @@ def run(argv):
                 'same_language': cpu_doc.language == gpu_doc.language,
             }
             if args.reference:
-                expected = normalized_words(args.reference.read_text(encoding='utf-8'))
+                tokens = normalized_characters if args.language == 'ko' else normalized_words
+                expected = tokens(args.reference.read_text(encoding='utf-8'))
+                unit = 'character' if args.language == 'ko' else 'word'
                 for label, doc in (('cpu', cpu_doc), ('gpu', gpu_doc)):
-                    words = normalized_words(' '.join(segment.text for segment in doc.segments))
-                    result['comparison'][f'{label}_word_errors'] = word_distance(expected, words)
-                result['comparison']['reference_words'] = len(expected)
+                    recognized = tokens(' '.join(segment.text for segment in doc.segments))
+                    result['comparison'][f'{label}_{unit}_errors'] = edit_distance(expected, recognized)
+                result['comparison']['reference_units'] = len(expected)
     except Exception as error:
         result['error'] = f'{type(error).__name__}: {error}'
     atomic_write(args.report, json.dumps(result, ensure_ascii=False, indent=2))
@@ -94,7 +96,11 @@ def normalized_words(text):
     return re.sub(r'[^\w\s]+', '', text.casefold()).split()
 
 
-def word_distance(reference, recognized):
+def normalized_characters(text):
+    return re.sub(r'[^\w]+', '', text.casefold())
+
+
+def edit_distance(reference, recognized):
     previous = list(range(len(recognized) + 1))
     for i, source in enumerate(reference, 1):
         row = [i]
