@@ -13,6 +13,8 @@ from yoho.transcription_recovery import WindowOutputError
 def test_limit_uses_available_memory_and_large_windows():
     assert estimate_window(8 * 1024**3, 2, 'maximum') > estimate_window(8 * 1024**3, 2, 'stable')
     assert estimate_window(8 * 1024**3, 4, 'stable') < estimate_window(8 * 1024**3, 2, 'stable')
+    cuda = estimate_window(round(7.18 * 1024**3), 2, 'stable', 'cuda')
+    assert 300 < cuda < 900 and len(plan_windows(900, cuda)) > 1
     assert plan_windows(45, 600) == [[0, 45]]
     windows = plan_windows(144, 65)
     assert len(windows) == 3 and windows[0][0] == 0 and windows[-1][1] == 144

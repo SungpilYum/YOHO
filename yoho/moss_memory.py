@@ -39,14 +39,23 @@ def available_bytes(device):
     return available
 
 
-def estimate_window(free, cache_bytes, policy):
+def estimate_window(free, cache_bytes, policy, device='mlx'):
     # A cache token has keys and values for all 28 layers, eight KV heads,
     # and 128 dimensions per head. Weights are already loaded when sampled.
     per_token = 2 * 28 * 8 * 128 * cache_bytes
     tokens_per_second = AUDIO_TOKENS_PER_SECOND + TIMESTAMP_TOKENS_PER_SECOND + OUTPUT_TOKENS_PER_SECOND
     fraction, reserve = (.82, 768 * MIB) if policy == 'maximum' else (.60, 1280 * MIB)
     budget = free * fraction - reserve - PROMPT_ALLOWANCE * per_token
-    return max(0, math.floor(budget / (per_token * tokens_per_second)))
+    if budget <= 0:
+        return 0
+    linear = per_token * tokens_per_second
+    if device == 'mlx':
+        return math.floor(budget / linear)
+    # Torch can materialize one float32 attention score per input-token pair
+    # and query head. On a 10 GiB RTX 3080 this was an 8.46 GiB allocation
+    # for 15 minutes, before the generated transcript used any cache space.
+    quadratic = 16 * 4 * (AUDIO_TOKENS_PER_SECOND + TIMESTAMP_TOKENS_PER_SECOND)**2
+    return math.floor(2 * budget / (linear + math.sqrt(linear**2 + 4 * quadratic * budget)))
 
 
 def plan_windows(duration, maximum):

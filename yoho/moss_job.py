@@ -182,7 +182,7 @@ def transcribe_moss(audio, language, count, hotwords, status, progress, cancel, 
         doc.segments = [row for row in doc.segments if row.id not in draft_ids]
     data['duration'] = duration
     free = available_bytes(device)
-    maximum = estimate_window(free, cache_bytes, memory_policy)
+    maximum = estimate_window(free, cache_bytes, memory_policy, device)
     if window_limit is not None:
         maximum = min(maximum, window_limit)
     windows = data['windows'] if resume else plan_windows(duration, maximum)
