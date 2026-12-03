@@ -5,7 +5,7 @@ on:
       release_tag:
         description: Existing Mac release tag pointing to this commit
         required: true
-        default: v0.11.0-macos.4
+        default: v0.11.0-macos.5
 permissions:
   contents: read
 concurrency:
@@ -37,6 +37,18 @@ jobs:
           test "$(git rev-parse "$RELEASE_TAG^{commit}")" = "$(git rev-parse HEAD)"
           df -h .
           vm_stat
+      - name: Verify MOSS on Metal before packaging when the runner exposes a GPU
+        shell: bash
+        run: |
+          python bootstrap.py setup
+          python_path=.yoho-env/cpu/bin/python
+          mps="$($python_path -c 'import torch; print(torch.backends.mps.is_available())')"
+          if [ "$mps" = True ]; then
+            "$python_path" scripts/prepare_diarization_samples.py
+            mkdir -p build/verification/macos
+            "$python_path" run_yoho.py --benchmark-moss samples/1-two-speakers-en.wav build/verification/macos/mps-source.json --device mps
+            cat build/verification/macos/mps-source.json
+          fi
       - name: Build complete offline app and disk image
         run: python bootstrap.py build --installer
       - name: Verify disk image, frozen offline ASR, editing, playback and crash recovery
