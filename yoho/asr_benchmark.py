@@ -33,9 +33,10 @@ def run(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('audio', type=Path)
     parser.add_argument('report', type=Path)
-    parser.add_argument('--device', choices=['cpu', 'mps', 'cuda', 'mlx'], required=True)
+    parser.add_argument('--device', choices=['cpu', 'mps', 'cuda'], required=True)
     parser.add_argument('--model', choices=['moss', 'turbo'], default='moss')
     parser.add_argument('--compare-cpu', action='store_true')
+    parser.add_argument('--reference', type=Path)
     parser.add_argument('--runs', type=int, choices=[1, 2], default=2)
     parser.add_argument('--speaker-provider', choices=['cpu', 'cuda', 'coreml'], default='cpu')
     parser.add_argument('--language', choices=['en', 'ko'], default='en')
@@ -77,14 +78,34 @@ def run(argv):
                 'same_speaker_count': cpu_doc.detected_speakers == gpu_doc.detected_speakers,
                 'same_language': cpu_doc.language == gpu_doc.language,
             }
+            if args.reference:
+                expected = normalized_words(args.reference.read_text(encoding='utf-8'))
+                for label, doc in (('cpu', cpu_doc), ('gpu', gpu_doc)):
+                    words = normalized_words(' '.join(segment.text for segment in doc.segments))
+                    result['comparison'][f'{label}_word_errors'] = word_distance(expected, words)
+                result['comparison']['reference_words'] = len(expected)
     except Exception as error:
         result['error'] = f'{type(error).__name__}: {error}'
     atomic_write(args.report, json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result['ok'] else 1
 
 
+def normalized_words(text):
+    return re.sub(r'[^\w\s]+', '', text.casefold()).split()
+
+
+def word_distance(reference, recognized):
+    previous = list(range(len(recognized) + 1))
+    for i, source in enumerate(reference, 1):
+        row = [i]
+        for j, target in enumerate(recognized, 1):
+            row.append(min(previous[j] + 1, row[-1] + 1, previous[j - 1] + (source != target)))
+        previous = row
+    return previous[-1]
+
+
 def measure(args, device):
-    os.environ['YOHO_DEVICE'] = 'mps' if device == 'mlx' else device
+    os.environ['YOHO_DEVICE'] = device
     os.environ['YOHO_SPEAKER_PROVIDER'] = args.speaker_provider
     started = time.perf_counter()
     import torch
@@ -97,7 +118,7 @@ def measure(args, device):
         actual, dtype = device_spec()
     else:
         actual = preferred_device()
-        dtype = {'cuda': 'int8_float16', 'cpu': 'int8', 'mlx': 'float16'}[actual]
+        dtype = {'cuda': 'int8_float16', 'cpu': 'int8', 'mps': 'float16'}[actual]
     if actual != device:
         raise RuntimeError(f'Requested {device}, but this environment selected {actual}')
     initialization = time.perf_counter() - started

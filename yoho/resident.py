@@ -44,7 +44,7 @@ def serve(commands, events, cancel, shutdown, read_ack):
         nonlocal prepared_speakers
         # Windows bundles CUDA; the Apple Silicon build uses Core ML for ONNX
         # speaker models and Metal for MOSS.
-        provider = {'cuda': 'cuda', 'mps': 'coreml', 'mlx': 'coreml'}.get(device, 'cpu')
+        provider = {'cuda': 'cuda', 'mps': 'coreml'}.get(device, 'cpu')
         if provider == 'cuda' and sys.platform != 'win32':
             provider = 'cpu'
         os.environ['YOHO_SPEAKER_PROVIDER'] = provider

@@ -86,9 +86,6 @@ def ensure_environment(backend):
     requirement = ROOT / ('requirements-windows.lock.txt' if os.name == 'nt' else 'requirements-portable.lock.txt')
     stamp = folder / 'yoho-setup.json'
     state = {'requirements': sha(requirement), 'backend': backend, 'torch': TORCH, 'python': list(sys.version_info[:2])}
-    metal_lock = ROOT / 'requirements-macos-whisper.lock.txt'
-    if mac_whisper_enabled():
-        state['whisper_metal'] = sha(metal_lock)
     try:
         prepared = json.loads(stamp.read_text(encoding='utf-8')) == state
     except (OSError, ValueError):
@@ -102,8 +99,6 @@ def ensure_environment(backend):
         else:
             run([python, '-m', 'pip', 'install', '--no-deps', '--index-url', 'https://pypi.org/simple', 'torch==' + TORCH], env)
         run([python, '-m', 'pip', 'install', '--index-url', 'https://pypi.org/simple', '-r', requirement], env)
-        if mac_whisper_enabled():
-            run([python, '-m', 'pip', 'install', '--index-url', 'https://pypi.org/simple', '-r', metal_lock], env)
         stamp.write_text(json.dumps(state, indent=2), encoding='utf-8')
     run([python, '-m', 'pip', 'install', '--no-deps', '--no-build-isolation', '-e', ROOT], online_environment())
     return python
@@ -114,10 +109,6 @@ def model_valid(component):
     required = {**component['manifest']['files'], **component.get('extra_files', {})}
     return all((directory / name).is_file() and (directory / name).stat().st_size == info['size']
                and sha(directory / name) == info['sha256'] for name, info in required.items())
-
-
-def mac_whisper_enabled():
-    return sys.platform == 'darwin' and os.environ.get('YOHO_MAC_WHISPER_MLX') == '1'
 
 
 def ensure_models(python, expressions=False):
@@ -137,12 +128,6 @@ def ensure_models(python, expressions=False):
         (ROOT / component['directory'] / 'manifest.json').write_text(
             json.dumps(component['manifest'], indent=2), encoding='utf-8')
     print('All selected model SHA-256 checks passed.', flush=True)
-    if mac_whisper_enabled():
-        component = lock['models']['turbo-mlx']
-        manifest = component['manifest']
-        source = f"https://huggingface.co/{manifest['repo']}/resolve/{manifest['revision']}/"
-        for name, info in manifest['files'].items():
-            download(source + name, ROOT / component['directory'] / name, info['sha256'])
 
 
 def ensure_speaker_cuda():

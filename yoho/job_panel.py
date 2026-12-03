@@ -5,7 +5,7 @@ from .progress import amounts, clock_text
 
 MODEL_NAMES = {'moss': 'MOSS', 'turbo': 'Whisper large-v3-turbo'}
 DEVICE_NAMES = {'cpu': 'CPU', 'cuda': 'NVIDIA CUDA', 'mps': 'Apple Metal',
-                'coreml': 'Core ML', 'mlx': 'Apple Metal (MLX)'}
+                'coreml': 'Core ML'}
 
 
 class JobPanel(QObject):

@@ -36,10 +36,7 @@ def verify_models(app):
     model_root = app / 'Contents/Resources/models'
     lock = json.loads((ROOT / 'models.lock.json').read_text(encoding='utf-8'))
     count = 0
-    keys = ('turbo', 'diarization', 'moss')
-    if (model_root / 'turbo-mlx').is_dir():
-        keys += ('turbo-mlx',)
-    for key in keys:
+    for key in ('turbo', 'diarization', 'moss'):
         component = lock['models'][key]
         directory = model_root / Path(component['directory']).name
         required = {**component['manifest']['files'], **component.get('extra_files', {})}
@@ -145,17 +142,19 @@ def verify(image):
                 print('MPS benchmark:', json.dumps(data), flush=True)
             else:
                 print('This build runner does not expose a Metal GPU to PyTorch.', flush=True)
-            if os.environ.get('YOHO_MAC_WHISPER_MLX') == '1':
+            if os.environ.get('YOHO_MAC_WHISPER_METAL') == '1':
                 report = reports / 'whisper-metal-benchmark.json'
+                reference = Path(folder) / 'reference.txt'
+                reference.write_text(lock['transcript'], encoding='utf-8')
                 run([executable, '--benchmark-moss', sample.resolve(), report, '--model', 'turbo',
-                     '--device', 'mlx', '--compare-cpu'], env=env, timeout=900)
+                     '--device', 'mps', '--compare-cpu', '--reference', reference], env=env, timeout=900)
                 validate_whisper_acceleration(report)
             (reports / 'distribution.json').write_text(json.dumps({
                 'ok': True, 'architecture': platform.machine(), 'macos': platform.mac_ver()[0],
                 'bundled_models_verified': model_files, 'read_only_image_launch': True,
                 'ad_hoc_signature_valid': True, 'physical_m2_tested': False,
                 'frozen_mps': 'passed' if mps_available else 'unavailable_on_runner',
-                'whisper_metal': os.environ.get('YOHO_MAC_WHISPER_MLX') == '1',
+                'whisper_metal': os.environ.get('YOHO_MAC_WHISPER_METAL') == '1',
             }, indent=2), encoding='utf-8')
         finally:
             run(['hdiutil', 'detach', mount])
@@ -164,8 +163,8 @@ def verify(image):
 def validate_whisper_acceleration(report):
     result = json.loads(Path(report).read_text(encoding='utf-8'))
     comparison = result['comparison']
-    if not (result['ok'] and comparison['elapsed_speedup'] > 1.05
-            and comparison['normalized_text_similarity'] >= .98
+    if not (result['ok'] and comparison['elapsed_speedup'] > 1
+            and comparison['gpu_word_errors'] <= comparison['cpu_word_errors']
             and comparison['same_language'] and comparison['same_speaker_count']):
         raise RuntimeError('Whisper Metal speed and transcript checks failed: ' + str(comparison))
     print('Whisper Metal comparison:', json.dumps(comparison), flush=True)

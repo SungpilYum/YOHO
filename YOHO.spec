@@ -13,19 +13,11 @@ import json
 import os
 import sys
 brand_assets = Path(SPECPATH) / "yoho/assets/branding"
-if sys.platform == 'darwin' and os.environ.get('YOHO_MAC_WHISPER_MLX') == '1':
-    import bootstrap
-    lock = json.loads((Path(SPECPATH) / 'models.lock.json').read_text(encoding='utf-8'))
-    component = lock['models']['turbo-mlx']
-    if not bootstrap.model_valid(component):
-        raise RuntimeError('Run bootstrap.py setup to prepare the pinned Mac Whisper model')
-    for name in component['manifest']['files']:
-        datas.append((str(Path(SPECPATH) / component['directory'] / name), 'models/turbo-mlx'))
-    for package in ('mlx', 'mlx_whisper', 'tiktoken', 'tiktoken_ext', 'numba', 'llvmlite'):
-        d, b, h = collect_all(package)
-        datas += d
-        binaries += b
-        hiddenimports += h
+if sys.platform == 'darwin' and os.environ.get('YOHO_MAC_WHISPER_METAL') == '1':
+    marker = Path(SPECPATH) / 'build' / 'whisper-metal-enabled'
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text('CTranslate2 MPS\n', encoding='utf-8')
+    datas.append((str(marker), 'models'))
 if os.environ.get("YOHO_BUILD_SPEAKER_CUDA") == "1":
     from bootstrap import SPEAKER_CUDA_LIBS
     native_path = Path(SPECPATH) / "models/speaker-cuda"

@@ -30,7 +30,7 @@ jobs:
       PIP_NO_CACHE_DIR: '1'
       QT_QPA_PLATFORM: offscreen
       RELEASE_TAG: ${{ inputs.release_tag }}
-      YOHO_MAC_WHISPER_MLX: ${{ inputs.whisper_metal && '1' || '0' }}
+      YOHO_MAC_WHISPER_METAL: ${{ inputs.whisper_metal && '1' || '0' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -51,18 +51,18 @@ jobs:
         run: |
           python bootstrap.py setup
           python_path=.yoho-env/cpu/bin/python
+          if [ "$YOHO_MAC_WHISPER_METAL" = 1 ]; then
+            "$python_path" scripts/prepare_diarization_samples.py
+            mkdir -p build/verification/macos
+            "$python_path" run_yoho.py --benchmark-moss samples/1-two-speakers-en.wav build/verification/macos/whisper-source.json --model turbo --device mps --compare-cpu --reference samples/1-two-speakers-en.txt
+            "$python_path" scripts/macos_release.py check-whisper build/verification/macos/whisper-source.json
+          fi
           mps="$($python_path -c 'import torch; print(torch.backends.mps.is_available())')"
-          if [ "$mps" = True ]; then
+          if [ "$mps" = True ] && [ "$YOHO_MAC_WHISPER_METAL" != 1 ]; then
             "$python_path" scripts/prepare_diarization_samples.py
             mkdir -p build/verification/macos
             "$python_path" run_yoho.py --benchmark-moss samples/1-two-speakers-en.wav build/verification/macos/mps-source.json --device mps
             cat build/verification/macos/mps-source.json
-          fi
-          if [ "$YOHO_MAC_WHISPER_MLX" = 1 ]; then
-            "$python_path" scripts/prepare_diarization_samples.py
-            mkdir -p build/verification/macos
-            "$python_path" run_yoho.py --benchmark-moss samples/1-two-speakers-en.wav build/verification/macos/whisper-source.json --model turbo --device mlx --compare-cpu
-            "$python_path" scripts/macos_release.py check-whisper build/verification/macos/whisper-source.json
           fi
       - name: Build complete offline app and disk image
         run: python bootstrap.py build --installer

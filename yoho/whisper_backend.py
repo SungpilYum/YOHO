@@ -4,11 +4,10 @@ import os
 from pathlib import Path
 import platform
 import sys
-from types import SimpleNamespace
 
 
 class WhisperAcceleratorError(RuntimeError):
-    def __init__(self, message, device='mlx'):
+    def __init__(self, message, device):
         super().__init__(message)
         self.device = device
 
@@ -35,28 +34,20 @@ def preferred_device():
             except RuntimeError:
                 pass
     if sys.platform == 'darwin' and platform.machine() == 'arm64' and requested in ('auto', 'mps'):
-        if mlx_path() and find_spec('mlx_whisper'):
+        from .engine import model_root
+        enabled = (model_root() / 'whisper-metal-enabled').is_file() or (
+            not getattr(sys, 'frozen', False) and os.environ.get('YOHO_MAC_WHISPER_METAL') == '1')
+        if enabled:
+            import ctranslate2
             try:
-                import mlx.core as mx
-                if mx.metal.is_available():
-                    return 'mlx'
-            except (ImportError, OSError, RuntimeError):
+                if 'float16' in ctranslate2.get_supported_compute_types('mps'):
+                    return 'mps'
+            except (ValueError, RuntimeError):
                 pass
     return 'cpu'
 
 
-def mlx_path():
-    from .engine import model_root
-    path = model_root() / 'turbo-mlx'
-    weights = path / 'weights.safetensors'
-    if weights.is_file() and weights.stat().st_size == 1613977612 and (path / 'config.json').is_file():
-        return path
-    return None
-
-
 def load(device):
-    if device == 'mlx':
-        return MetalWhisper()
     from faster_whisper import WhisperModel
     from .engine import model_path, ready
 
@@ -69,72 +60,19 @@ def load(device):
         if libraries not in entries:
             os.environ['PATH'] = os.pathsep.join([libraries, *entries])
     return WhisperModel(str(model_path('turbo')), device=device,
-                        compute_type='int8_float16' if device == 'cuda' else 'int8',
+                        compute_type={'cpu': 'int8', 'cuda': 'int8_float16', 'mps': 'float16'}[device],
                         cpu_threads=min(8, os.cpu_count() or 4), local_files_only=True)
 
 
-class MetalWhisper:
-    def __init__(self):
-        import mlx.core as mx
-        from mlx_whisper.transcribe import ModelHolder
-
-        path = mlx_path()
-        if path is None or not mx.metal.is_available():
-            raise WhisperAcceleratorError('Apple Metal과 동봉된 Whisper MLX 모델이 필요합니다.')
-        self.path = str(path)
-        with mx.stream(mx.default_stream(mx.gpu)):
-            ModelHolder.get_model(self.path, mx.float16)
-
-    def decode(self, samples, language, hotwords):
-        import mlx.core as mx
-        from mlx_whisper import transcribe
-
-        with mx.stream(mx.default_stream(mx.gpu)):
-            return transcribe(samples, path_or_hf_repo=self.path, language=language or None,
-                              initial_prompt=hotwords or None, word_timestamps=True,
-                              temperature=0.0, condition_on_previous_text=False, verbose=None)
-
-    def segments(self, samples, language, hotwords, cancel):
-        from .engine import check_cancel
-        # Bound the native call so completed text can be saved and cancellation can take effect
-        # between windows. A small overlap allows the decoder to see boundary words.
-        import numpy as np
-        from faster_whisper.vad import VadOptions, get_speech_timestamps
-
-        speech = get_speech_timestamps(samples, VadOptions(min_silence_duration_ms=400))
-        length = len(samples) / 16000
-        for left in range(0, len(samples), 25 * 16000):
-            check_cancel(cancel)
-            right = min(len(samples), left + 25 * 16000)
-            if not any(interval['start'] < right and interval['end'] > left for interval in speech):
-                continue
-            start = max(0, left - 16000)
-            audio = np.ascontiguousarray(samples[start:min(len(samples), right + 16000)])
-            data = self.decode(audio, language, hotwords)
-            language = data['language']
-            for item in data['segments']:
-                words = []
-                for word in item.get('words', []):
-                    a = word['start'] + start / 16000
-                    b = min(length, word['end'] + start / 16000)
-                    if left / 16000 <= (a + b) / 2 < right / 16000:
-                        words.append(SimpleNamespace(start=a, end=b, word=word['word']))
-                if words:
-                    yield SimpleNamespace(start=words[0].start, end=words[-1].end,
-                                          text=''.join(word.word for word in words), words=words), language
-
-
 def segments(model, device, samples, language, hotwords, cancel):
-    from .engine import Cancelled
+    from .engine import Cancelled, check_cancel
     try:
-        if device == 'mlx':
-            yield from model.segments(samples, language, hotwords, cancel)
-        else:
-            rows, info = model.transcribe(samples, language=language or None,
-                beam_size=5, vad_filter=True, vad_parameters={'min_silence_duration_ms': 400},
-                word_timestamps=True, condition_on_previous_text=False, hotwords=hotwords or None)
-            for row in rows:
-                yield row, info.language
+        check_cancel(cancel)
+        rows, info = model.transcribe(samples, language=language or None,
+            beam_size=5, vad_filter=True, vad_parameters={'min_silence_duration_ms': 400},
+            word_timestamps=True, condition_on_previous_text=False, hotwords=hotwords or None)
+        for row in rows:
+            yield row, info.language
     except Cancelled:
         raise
     except (OSError, ImportError, RuntimeError, MemoryError) as error:
@@ -146,9 +84,3 @@ def segments(model, device, samples, language, hotwords, cancel):
 def release_accelerator(device):
     from .runtime import forget_model
     forget_model(('whisper', device))
-    if device == 'mlx' and 'mlx_whisper.transcribe' in sys.modules:
-        from mlx_whisper.transcribe import ModelHolder
-        import mlx.core as mx
-
-        ModelHolder.model = ModelHolder.model_path = None
-        mx.clear_cache()
