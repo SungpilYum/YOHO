@@ -63,7 +63,7 @@ def package(app):
     commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     (stage / 'BUILD-INFO.json').write_text(json.dumps({
         'version': __version__, 'commit': commit, 'architecture': 'arm64',
-        'minimum_macos': '14.0', 'inference': 'cpu', 'model_files_verified': count,
+        'minimum_macos': '14.0', 'inference': 'mps-bfloat16-or-cpu', 'model_files_verified': count,
         'signing': 'ad-hoc', 'notarized': False,
     }, indent=2), encoding='utf-8')
     output = ROOT / 'dist/releases-macos'
@@ -119,10 +119,24 @@ def verify(image):
                 if not data.get('ok'):
                     raise RuntimeError(filename + ': ' + data.get('traceback', str(data)))
                 print(filename, json.dumps(data, ensure_ascii=False), flush=True)
+            probe = run([sys.executable, '-c', 'import torch; print(torch.backends.mps.is_available())'],
+                        capture_output=True, text=True)
+            mps_available = probe.stdout.strip() == 'True'
+            if mps_available:
+                report = reports / 'mps-benchmark.json'
+                run([executable, '--benchmark-moss', sample.resolve(), report, '--device', 'mps'],
+                    env=env, timeout=900)
+                data = json.loads(report.read_text(encoding='utf-8'))
+                if not data.get('ok') or data.get('device') != 'mps':
+                    raise RuntimeError('Frozen MPS benchmark failed: ' + str(data))
+                print('MPS benchmark:', json.dumps(data), flush=True)
+            else:
+                print('This build runner does not expose a Metal GPU to PyTorch.', flush=True)
             (reports / 'distribution.json').write_text(json.dumps({
                 'ok': True, 'architecture': platform.machine(), 'macos': platform.mac_ver()[0],
                 'bundled_models_verified': model_files, 'read_only_image_launch': True,
                 'ad_hoc_signature_valid': True, 'physical_m2_tested': False,
+                'frozen_mps': 'passed' if mps_available else 'unavailable_on_runner',
             }, indent=2), encoding='utf-8')
         finally:
             run(['hdiutil', 'detach', mount])

@@ -1,6 +1,6 @@
 # 소스에서 준비·실행·빌드
 
-필수 준비는 **Git과 64비트 Python 3.13**입니다. Python과 패키지를 전역 환경에 덮어쓰지 않습니다. Windows 11 x64와 Apple Silicon macOS를 대상으로 합니다. Mac에는 CPU 경로와 무료 ad-hoc 서명을 사용하며 MPS 가속·Developer ID 서명·공증은 포함하지 않습니다. Linux는 실험적 경로입니다.
+필수 준비는 **Git과 64비트 Python 3.13**입니다. Python과 패키지를 전역 환경에 덮어쓰지 않습니다. Windows 11 x64와 Apple Silicon macOS를 대상으로 합니다. Mac은 MOSS 전사에서 Apple Metal/MPS를 우선 사용하고, 무료 ad-hoc 서명으로 묶습니다. Linux는 실험적 경로입니다.
 
 ```powershell
 git clone https://github.com/SungpilYum/YOHO.git
@@ -80,4 +80,4 @@ python3.13 bootstrap.py build --installer
 
 `.github/workflows/macos-release.yml`은 무료 표준 `macos-15` arm64 실행 환경에서 같은 과정을 실행합니다. 먼저 현재 커밋을 가리키는 `v0.11.0-macos.N` 태그를 push하고 Actions에서 해당 태그를 입력해 실행합니다. 회귀 검사, 읽기 전용 배포 이미지 안의 앱에서 실제 오프라인 변환·화자 분석·편집·재생·강제 종료 후 저장 복구를 통과해야 Mac 미리보기 Release를 게시합니다. Windows 최신 Release는 유지합니다. 큰 설치 파일은 Actions artifact에 중복 보관하지 않고 Releases로 보내고 작은 검증 보고서만 7일 보관합니다.
 
-무료 실행 환경의 RAM·디스크 한도 안에서 진행하며 유료 Larger runner를 사용하지 않습니다. 실제 M2에서의 Gatekeeper 최초 실행과 장시간 녹음 성능은 별도로 확인해야 합니다. [Mac 설치 안내](INSTALL-MACOS.md)
+무료 실행 환경의 RAM·디스크 한도 안에서 진행합니다. 배포 검사에서 CPU 경로를 기본 확인하고, 호스트가 Metal을 노출하는 경우 동봉 앱의 MPS 벤치마크도 검증합니다. 실기기 MPS 시험과 Windows CUDA 비교에는 같은 음성으로 `python run_yoho.py --benchmark-moss <audio> <report.json> --device mps`를 실행합니다. Windows NVIDIA 환경의 장치 값은 `cuda`입니다. [Mac 설치 및 비교 안내](INSTALL-MACOS.md)

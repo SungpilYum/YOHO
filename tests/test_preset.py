@@ -107,3 +107,68 @@ def test_local_recovery_obeys_cancellation_before_loading_models(monkeypatch):
     cancel=Event(); cancel.set()
     with pytest.raises(engine.Cancelled):
         recover_window([],'ko','',[],cancel)
+
+
+def test_first_recovered_window_is_published_before_full_speaker_analysis(tmp_path, monkeypatch):
+    import numpy as np
+    import torch
+    from faster_whisper import vad
+    from yoho import diarization, moss, runtime, transcription_language, transcription_recovery
+
+    audio = tmp_path / 'sample.wav'
+    audio.write_bytes(b'fixture')
+    samples = np.zeros(40 * 16000, dtype=np.float32)
+    published = []
+    local_lengths = []
+    global_turns = [diarization.Turn(0, 24, 'B'), diarization.Turn(25, 40, 'A')]
+
+    def wait_for_speakers():
+        assert published and published[0] == ([0], '복구된 첫 구간', '미지정')
+        return global_turns
+
+    task = SimpleNamespace(done=lambda: False, result=wait_for_speakers)
+    executor = SimpleNamespace(submit=lambda _samples, _count: task)
+
+    def local_diarize(chunk, count, *, cancel):
+        assert count is None
+        local_lengths.append(len(chunk) / 16000)
+        return [diarization.Turn(0, 24, 'A')]
+
+    def recover(_chunk, _language, _hotwords, turns, _cancel):
+        assert len(turns) == 1 and turns[0].speaker == 'A'
+        return [Segment(0, 2, '복구된 첫 구간', 'A')]
+
+    def check_output(parts, *_args):
+        if not local_lengths:
+            raise transcription_recovery.WindowOutputError('first window is unusable')
+        return parts
+
+    model = SimpleNamespace(generate=lambda **_kwargs: torch.tensor([[0, 1]]))
+    tokenizer = SimpleNamespace(decode=lambda *_args, **_kwargs: '[0.1][S01]두 번째 구간[1.9]')
+
+    class Processor:
+        def apply_chat_template(self, *_args, **_kwargs):
+            return 'prompt'
+
+        def __call__(self, **_kwargs):
+            return {'input_ids': torch.tensor([[0]])}
+
+    monkeypatch.setattr(moss, 'ready', lambda: True)
+    monkeypatch.setattr(runtime, 'load_audio', lambda _path: samples)
+    monkeypatch.setattr(runtime, 'device_spec', lambda: ('cpu', torch.float32))
+    monkeypatch.setattr(runtime, 'cached_model', lambda *_args: (model, tokenizer, Processor()))
+    monkeypatch.setattr(vad, 'get_speech_timestamps', lambda *_args, **_kwargs: [{'start': 0, 'end': len(samples)}])
+    monkeypatch.setattr(transcription_language, 'repair_korean_output', check_output)
+    monkeypatch.setattr(transcription_recovery, 'recover_window', recover)
+    monkeypatch.setattr(diarization, 'diarize', local_diarize)
+
+    def partial(doc):
+        if doc.segments:
+            first = doc.segments[0]
+            published.append((list(doc.resume_data['completed']), first.text, first.speaker))
+
+    result = moss._transcribe(audio, 'ko', 2, '', lambda _: None, lambda _: None, Event(), partial, executor)
+    assert local_lengths == [25.0]
+    assert result.resume_data['completed'] == [0, 1]
+    assert [segment.speaker for segment in result.segments] == ['B', 'A']
+    assert result.resume_data['turns_complete_audio']

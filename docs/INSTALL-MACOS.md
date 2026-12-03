@@ -1,6 +1,6 @@
 # YOHO 0.11.0 · Mac Apple Silicon
 
-M1·M2·M3·M4 등 Apple Silicon Mac, macOS 14 Sonoma 이상을 대상으로 합니다. Intel Mac용이 아닙니다. 기존 MOSS·Whisper·화자 구분 모델과 편집 기능을 포함하며 CPU에서 실행합니다. Metal/MPS 가속은 이번 빌드에 포함하지 않습니다. 선택 AI 비언어 모델은 별도이며 기본 설치본에는 없습니다.
+M1·M2·M3·M4 등 Apple Silicon Mac, macOS 14 Sonoma 이상을 대상으로 합니다. 기존 MOSS·Whisper·화자 구분 모델과 편집 기능을 포함합니다. 기본 **MOSS 전사는 Apple GPU의 Metal/MPS를 자동으로 사용**하고, 음성 구간 탐지와 별도 화자 분석은 CPU에서 실행합니다. MPS가 지원되지 않거나 복구 가능한 GPU 오류가 나면 CPU를 사용하며, 완료한 구간은 저장됩니다. 선택 AI 비언어 모델은 별도입니다.
 
 ## 다운로드와 설치
 
@@ -23,6 +23,16 @@ AI 글과 사용자 수정 글의 색, 라이트·다크 모드는 설정에서 
 
 ## 성능과 검증 범위
 
-긴 녹음의 CPU 변환은 오래 걸릴 수 있습니다. 설치 공간 외에 모델 실행과 작업 저장을 위한 여유 RAM·디스크가 필요합니다. 다른 무거운 프로그램을 함께 실행하면 메모리 압박이 커집니다. 자동 저장은 이미 완료된 결과와 교정을 보존하며 아직 완료되지 않은 구간은 재개할 때 다시 계산합니다.
+변환 상태에 `GPU (Apple Metal)`이 나오면 MOSS가 Apple GPU를 사용 중입니다. `CPU` 또는 CPU로 이어서 처리한다는 문구가 나오면 CPU에서 계산합니다. 앱은 첫 구간 복구에 전체 화자 분석을 기다리지 않고 완료된 대사부터 표시합니다. 전체 화자 연결은 별도로 마무리합니다.
 
-GitHub의 Apple Silicon macOS 환경에서 회귀 검사와 배포 앱의 오프라인 음성 변환·재생·편집·저장 복구를 검사한 뒤 배포합니다. 이 검사는 모든 M2 기기와 macOS 버전의 동작을 보장하지 않습니다. 실제 M2에서의 최초 실행과 장시간 녹음 성능은 별도 확인이 필요합니다.
+GitHub의 Apple Silicon macOS 환경에서 회귀 검사와 배포 앱의 오프라인 음성 변환·재생·편집·저장 복구를 검사한 뒤 배포합니다. CI에서 Metal GPU를 사용할 수 있는 경우 실제 MOSS GPU 변환도 검사합니다. 배포 페이지의 `VALIDATION-MACOS.json`에서 `frozen_mps` 결과를 확인할 수 있습니다. 실제 M2 기기에서의 속도는 아래 방식으로 비교할 수 있습니다.
+
+## GPU 속도 비교
+
+[공개 16초 2인 대화 샘플](https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/a8055d6daef723a6a4ecf4de233708575bf4994f/1-two-speakers-en.wav)을 다운로드 폴더에 `1-two-speakers-en.wav`로 받으세요. 앱을 응용 프로그램에 복사한 후 터미널에서 실행합니다.
+
+```bash
+/Applications/YOHO.app/Contents/MacOS/YOHO --benchmark-moss ~/Downloads/1-two-speakers-en.wav ~/Desktop/yoho-m2.json --device mps
+```
+
+같은 명령에서 `--device cpu`와 다른 결과 파일명을 지정하면 같은 Mac의 CPU 실행과 비교할 수 있습니다. 보고서에는 사용 장치·정밀도·샘플 SHA-256·첫 실행과 모델 재사용 시의 첫 대사 및 전체 시간이 들어갑니다. 축어록 본문은 보고서에 기록하지 않습니다. 요청한 GPU를 사용할 수 없으면 실패를 기록하므로 CPU 결과가 GPU 결과로 표시되지 않습니다.

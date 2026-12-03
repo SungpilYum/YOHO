@@ -16,6 +16,7 @@ def child(config, events, cancel, checkpoint):
         def blocked(*args,**kwargs):raise RuntimeError('Network blocked in release verification')
         socket.socket.connect=blocked;socket.create_connection=blocked
     from . import engine
+    from .runtime import MPSExecutionError
     parent=mp.parent_process()
     if parent is not None:
         def watch_parent():
@@ -38,12 +39,20 @@ def child(config, events, cancel, checkpoint):
                     cancel=cancel,partial=publish,**({'resume':current} if current and current.resume_data else {}))
                 publish(doc);events.put(('result',None));return
             except Exception as exc:
-                if attempt==2 or not (isinstance(exc,MemoryError) or 'out of memory' in str(exc).lower()):raise
-                from .runtime import clear_models
-                clear_models()
-                os.environ['YOHO_MOSS_BATCH_SIZE']='1'
-                if attempt==1:os.environ['YOHO_DEVICE']='cpu'
-                events.put(('status','메모리 부족 · 완료된 구간은 보관하고 '+('CPU로' if attempt==1 else '작은 처리 묶음으로')+' 재시도합니다.'))
+                mps_error = isinstance(exc, MPSExecutionError)
+                if attempt == 2 or not (mps_error or isinstance(exc, MemoryError) or 'out of memory' in str(exc).lower()):
+                    raise
+            # Leave the exception scope before releasing model references held by its traceback.
+            from .runtime import clear_models
+            clear_models()
+            os.environ['YOHO_MOSS_BATCH_SIZE'] = '1'
+            if mps_error or attempt == 1:
+                os.environ['YOHO_DEVICE'] = 'cpu'
+            if mps_error:
+                events.put(('status', 'Apple GPU에서 처리를 계속할 수 없어 저장된 지점부터 CPU로 이어서 처리합니다…'))
+            else:
+                target = 'CPU로' if attempt == 1 else '작은 처리 묶음으로'
+                events.put(('status', f'메모리 부족 · 완료된 구간은 보관하고 {target} 재시도합니다.'))
     except engine.Cancelled:
         events.put(('cancelled',None))
     except Exception as exc:

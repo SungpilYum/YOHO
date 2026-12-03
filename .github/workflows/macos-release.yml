@@ -5,7 +5,7 @@ on:
       release_tag:
         description: Existing Mac release tag pointing to this commit
         required: true
-        default: v0.11.0-macos.2
+        default: v0.11.0-macos.3
 permissions:
   contents: read
 concurrency:
@@ -57,4 +57,7 @@ jobs:
         shell: bash
         run: |
           cp build/verification/macos/distribution.json dist/releases-macos/VALIDATION-MACOS.json
-          gh release create "$RELEASE_TAG" dist/releases-macos/* --verify-tag --prerelease --latest=false --title "YOHO 0.11.0 · Mac Apple Silicon" --notes-file docs/INSTALL-MACOS.md
+          if [ -f build/verification/macos/mps-benchmark.json ]; then
+            cp build/verification/macos/mps-benchmark.json dist/releases-macos/MPS-BENCHMARK.json
+          fi
+          gh release create "$RELEASE_TAG" dist/releases-macos/* --verify-tag --prerelease --latest=false --title "YOHO 0.11.0 · Mac Apple Silicon Metal 미리보기" --notes-file docs/INSTALL-MACOS.md

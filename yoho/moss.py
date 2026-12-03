@@ -116,14 +116,14 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
     from .vendor.moss.modeling_moss_transcribe_diarize import MossTranscribeDiarizeForConditionalGeneration
     from .vendor.moss.configuration_moss_transcribe_diarize import MossTranscribeDiarizeConfig
     from .vendor.moss.processing_moss_transcribe_diarize import MossTranscribeDiarizeProcessor
-    from .runtime import cached_model, device_spec, move_inputs, load_audio
+    from .runtime import accelerator_call, cached_model, device_spec, move_inputs, load_audio
     if not ready():
         raise ValueError("동봉된 정밀 분석 모델이 없거나 손상되었습니다. YOHO를 다시 설치하세요.")
     check_cancel(cancel)
     torch.set_num_threads(min(8, os.cpu_count() or 1))
-    status("정밀 분석 모델을 읽는 중…")
     p = model_path()
     device, dtype = device_spec()
+    device_label = {"cuda": "GPU (CUDA)", "mps": "GPU (Apple Metal)", "cpu": "CPU"}[device]
     def load_model():
         config = MossTranscribeDiarizeConfig.from_pretrained(p, local_files_only=True)
         model = MossTranscribeDiarizeForConditionalGeneration.from_pretrained(
@@ -137,6 +137,7 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
             chat_template=(p / "chat_template.jinja").read_text(encoding="utf-8"))
         return model, tokenizer, processor
     check_cancel(cancel)
+    status("녹음을 읽고 발화 구간을 찾는 중…")
     samples = load_audio(audio)
     duration = len(samples) / 16000
     speech = get_speech_timestamps(samples, VadOptions(min_silence_duration_ms=350), sampling_rate=16000)
@@ -175,7 +176,12 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
     doc.resume_data['windows']=windows
     doc.resume_data['silent_windows']=[i for i,(start,end) in enumerate(windows) if not any(t['start']<end*16000 and t['end']>start*16000 for t in speech)]
     partial(doc)
-    model, tokenizer, processor = cached_model(("moss", str(p), device), load_model)
+    status(f"정밀 분석 모델 준비 중 · {device_label}…")
+    with accelerator_call(device):
+        if device == "mps":
+            # Leave room for the OS and the concurrent speaker worker on unified memory.
+            torch.mps.set_per_process_memory_fraction(1.0)
+        model, tokenizer, processor = cached_model(("moss", str(p), device), load_model)
     prompt = transcription_prompt(language, num_speakers, hotwords)
     class Stop(StoppingCriteria):
         def __call__(self, input_ids, scores, **kwargs):
@@ -197,11 +203,12 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
             retry_messages = [{"role": "user", "content": [{"type": "audio", "audio": "local"},
                 {"type": "text", "text": transcription_prompt(language, num_speakers, hotwords, repair=True)}]}]
             text = processor.apply_chat_template(retry_messages, tokenize=False, add_generation_prompt=True)
-        inputs = move_inputs(processor(text=text, audio=[chunk], max_length=131072, return_tensors="pt"), device, dtype)
-        with torch.inference_mode():
+        prepared = processor(text=text, audio=[chunk], max_length=131072, return_tensors="pt")
+        with accelerator_call(device), torch.inference_mode():
+            inputs = move_inputs(prepared, device, dtype)
             output = model.generate(**inputs, max_new_tokens=4096, do_sample=False,
                                     stopping_criteria=StoppingCriteriaList([Stop()]))
-        generated = output[0, inputs["input_ids"].shape[1]:]
+            generated = output[0, inputs["input_ids"].shape[1]:].cpu()
         if len(generated) >= 4096:
             raise WindowOutputError("정밀 분석 결과가 길이 제한에 도달했습니다.")
         return tokenizer.decode(generated, skip_special_tokens=True)
@@ -212,7 +219,7 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
         if not batch:
             continue
         label = {'ko': '한국어', 'en': '영어'}.get(language, '언어 자동')
-        status(f"음성 변환 중 · {batch[0][0]+1}/{len(windows)} 구간 · {label} · {'GPU' if device == 'cuda' else 'CPU'}…")
+        status(f"음성 변환 중 · {batch[0][0]+1}/{len(windows)} 구간 · {label} · {device_label}…")
         chunks = [samples[round(start*16000):round(end*16000)] for _, (start, end) in batch]
         generated_rows = None
         if decoder is not None:
@@ -236,12 +243,19 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
                     raise WindowOutputError("정밀 분석 결과의 시간·화자 정보를 읽지 못했습니다.")
             except WindowOutputError:
                 check_cancel(cancel)
-                status(f"{i+1}/{len(windows)} 구간을 동봉 보조 모델로 복구하는 중…")
-                if speaker_future is None:
-                    speaker_future = executor.submit(samples, num_speakers)
-                global_turns = speaker_future.result()
-                from .diarization import Turn
-                relative_turns = [Turn(t.start-start, t.end-start, t.speaker) for t in global_turns]
+                status(f"{i+1}/{len(windows)} 구간을 복구하는 중…")
+                if global_turns is None and speaker_future is not None and speaker_future.done():
+                    global_turns = speaker_future.result()
+                if global_turns is not None:
+                    from .diarization import Turn
+                    relative_turns = [Turn(t.start-start, t.end-start, t.speaker) for t in global_turns]
+                else:
+                    # Don't gate an early text result on diarization of the whole recording.
+                    # A short window may only contain one of the requested speakers.
+                    # Reconcile these window-local labels when the global turns arrive.
+                    from .diarization import diarize
+                    local_count = num_speakers if speaker_future is None else None
+                    relative_turns = diarize(chunks[row], local_count, cancel=cancel)
                 parts = recover_window(chunks[row], language, hotwords, relative_turns, cancel)
                 recovered_windows += 1
                 from .engine import MODEL_REPO as RECOVERY_REPO, MODEL_REVISION as RECOVERY_REVISION

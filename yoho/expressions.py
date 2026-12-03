@@ -208,7 +208,8 @@ def annotate(doc, status=lambda _: None, progress=lambda _: None, cancel=None, p
     import torch
     from transformers import AutoTokenizer, AutoModelForCausalLM, StoppingCriteria, StoppingCriteriaList
     torch.set_num_threads(min(8, os.cpu_count() or 1))
-    device, dtype = device_spec()
+    # The optional Qwen context model has its existing CUDA/CPU execution path.
+    device, dtype = device_spec(allow_mps=False)
 
     class Stop(StoppingCriteria):
         def __call__(self, input_ids, scores, **kwargs):

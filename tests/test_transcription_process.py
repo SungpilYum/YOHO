@@ -48,3 +48,33 @@ def test_memory_retry_is_disk_first_and_changes_batch_then_cpu(tmp_path,monkeypa
     kinds=[]
     while not events.empty():kinds.append(events.get()[0])
     assert 'result' in kinds and 'error' not in kinds
+
+
+def test_mps_operation_failure_retries_on_cpu_from_saved_window(tmp_path, monkeypatch):
+    from yoho import engine, runtime
+
+    monkeypatch.setenv('YOHO_DEVICE', 'auto')
+    monkeypatch.setenv('YOHO_MOSS_BATCH_SIZE', '1')
+    monkeypatch.setattr(runtime, 'clear_models', lambda: None)
+    path = tmp_path / 'progress.json'
+    events = Queue()
+    doc = Transcript('a', [Segment(0, 1, '완료된 구간', 'A')], resume_data={'completed': [0]})
+    calls = []
+
+    def run(*args, **kwargs):
+        device = os.environ['YOHO_DEVICE']
+        calls.append(device)
+        if device == 'auto':
+            kwargs['partial'](doc)
+            with runtime.accelerator_call('mps'):
+                raise NotImplementedError('an operation is unavailable on MPS')
+        assert device == 'cpu' and kwargs['resume'].resume_data['completed'] == [0]
+        assert decode_document(path.read_text(encoding='utf-8')).segments[0].text == '완료된 구간'
+        return doc
+
+    monkeypatch.setattr(engine, 'transcribe_session', run)
+    config = dict(audio='a', key='moss', language='ko', num_speakers=2, hotwords='', expressions=False)
+    child(config, events, Event(), str(path))
+    assert calls == ['auto', 'cpu']
+    assert [kind for kind, _ in list(events.queue)].count('result') == 1
+    assert not any(kind == 'error' for kind, _ in list(events.queue))
