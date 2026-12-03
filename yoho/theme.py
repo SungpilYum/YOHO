@@ -4,7 +4,7 @@ from PySide6.QtGui import QColor, QPalette, QBrush, QFontMetrics, QPen, QPainter
 from PySide6.QtWidgets import QApplication, QStyledItemDelegate, QStyleOptionViewItem, QStyle
 from . import ui_resources
 from .correction import CorrectionDelegate
-from .revisions import FIELDS,is_edited
+from .revisions import FIELDS, is_edited, visible_revision
 
 
 def dark(preferences=None):
@@ -148,7 +148,7 @@ class TranscriptDelegate(CorrectionDelegate):
         if self.window.table.columns.is_collapsed(index.column()):
             painter.fillRect(rect,QColor(theme_color(self.window.preferences,'collapsed')));return
         segment=self.window.doc.segments[index.row()]
-        has_user=index.column() in FIELDS and segment.versions.get(FIELDS[index.column()],{}).get('user') is not None
+        has_user = visible_revision(segment, index.column()) is not None
         inset=36 if has_user else 0
         if has_user:opt.icon=QIcon()
         painter.save()

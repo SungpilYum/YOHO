@@ -5,7 +5,7 @@ on:
       release_tag:
         description: Existing Mac release tag pointing to this commit
         required: true
-        default: v0.11.0-macos.3
+        default: v0.11.0-macos.4
 permissions:
   contents: read
 concurrency:

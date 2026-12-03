@@ -30,11 +30,11 @@ def test_restoration_colors_and_user_overwrite():
         w.table.item(0,3).setText('사용자 수정')
         assert color(w,0,3)=='#1565c0'
         sid=w.doc.segments[0].id
-        w.revision_controls.show(0,3)
-        QTest.mouseDClick(w.revision_controls.buttons['ai'],Qt.MouseButton.LeftButton)
+        app.processEvents()
+        buttons = w.revision_controls.visible[(sid, 3)]
+        QTest.mouseClick(buttons['ai'],Qt.MouseButton.LeftButton)
         assert color(w,0,3)=='#000000' and w.table.item(0,3).text()=='AI 원문'
-        w.revision_controls.show(0,3)
-        QTest.mouseDClick(w.revision_controls.buttons['user'],Qt.MouseButton.LeftButton)
+        QTest.mouseClick(buttons['user'],Qt.MouseButton.LeftButton)
         assert color(w,0,3)=='#1565c0' and w.table.item(0,3).text()=='사용자 수정'
         w.restore_revision(sid,3,'ai');w.begin_correction(sid,3)
         editor=w.table.itemDelegate().active_editor;editor.setText('새 수정본')

@@ -43,18 +43,25 @@ def test_gui_explicit_restore_without_hover_and_rerecognition_keep_user(tmp_path
     for _ in range(4):app.processEvents();QTest.qWait(10)
     incoming=deepcopy(w.doc)
     w.table.item(0,3).setText('사용자 수정')
-    w.revision_controls.show(0,3)
-    ai=w.revision_controls.buttons['ai']
+    w.table.item(1,4).setText('다른 칸의 수정')
+    app.processEvents()
+    buttons=w.revision_controls.visible[(w.doc.segments[0].id,3)]
+    other=w.revision_controls.visible[(w.doc.segments[1].id,4)]
+    ai=buttons['ai'];user=buttons['user']
+    assert all(button.isVisible() for button in (*buttons.values(), *other.values()))
     QApplication.sendEvent(ai,QEvent(QEvent.Type.Enter))
     assert not hasattr(w,'revision_preview') and w.doc.segments[0].text=='사용자 수정'
     assert ai.toolTip()==''
-    user=w.revision_controls.buttons['user']
     assert ai.x()==user.x() and ai.y()<user.y()
     assert ai.x()<w.table.visualItemRect(w.table.item(0,3)).left()+10
     QApplication.sendEvent(ai,QEvent(QEvent.Type.Leave))
     assert w.table.item(0,3).text()=='사용자 수정'
-    QTest.mouseDClick(ai,Qt.MouseButton.LeftButton)
+    QTest.mouseClick(ai,Qt.MouseButton.LeftButton)
     assert w.doc.segments[0].text=='AI 원문' and not w.doc.segments[0].text_edited
+    assert other['ai'].isVisible() and w.doc.segments[1].expression=='다른 칸의 수정'
+    QTest.mouseClick(user,Qt.MouseButton.LeftButton)
+    assert w.doc.segments[0].text=='사용자 수정'
+    QTest.mouseClick(ai,Qt.MouseButton.LeftButton)
     w.apply_partial(incoming)
     assert w.doc.segments[0].text=='AI 원문' and w.doc.segments[0].versions['text']['user']=='사용자 수정'
     w.begin_correction(w.doc.segments[0].id,3)
@@ -112,3 +119,42 @@ def test_speaker_restore_uses_active_speakers_name(tmp_path,monkeypatch):
     w.table.itemDelegate().paint(painter,option,w.table.model().index(0,2));painter.end()
     assert '상담자' in drawn and '내담자' not in drawn
     w.dirty=False;w.close();app.processEvents()
+
+
+def test_revision_buttons_follow_scroll_and_hidden_columns():
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(preferences=Preferences(), workspace_enabled=False)
+    rows = [Segment(i, i+1, 'AI 원문', 'A') for i in range(30)]
+    for row in rows:
+        edit(row, 'text', '교정')
+    window.doc = Transcript('test.wav', rows)
+    window.set_doc()
+    window.show()
+
+    def settle():
+        for _ in range(3):
+            app.processEvents()
+            QTest.qWait(5)
+
+    try:
+        settle()
+        controls = window.revision_controls
+        assert (rows[0].id, 3) in controls.visible
+        table = window.table
+        table.verticalScrollBar().setValue(table.verticalScrollBar().maximum())
+        settle()
+        assert (rows[0].id, 3) not in controls.visible
+        last = controls.visible[(rows[-1].id, 3)]
+        QTest.mouseClick(last['ai'], Qt.MouseButton.LeftButton)
+        assert rows[-1].text == 'AI 원문' and rows[0].text == '교정'
+        table.columns.set_collapsed(3, True)
+        settle()
+        assert not controls.visible
+        table.columns.set_collapsed(3, False)
+        table.verticalScrollBar().setValue(0)
+        settle()
+        assert controls.visible[(rows[0].id, 3)]['ai'].isVisible()
+    finally:
+        window.dirty = False
+        window.close()
+        settle()

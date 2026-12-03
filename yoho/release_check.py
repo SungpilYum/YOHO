@@ -8,8 +8,8 @@ import argparse,json,sys,time
 
 
 def exercise(audio, report):
-    from PySide6.QtCore import Qt,QEvent,QPoint,QPointF
-    from PySide6.QtGui import QMouseEvent,QKeyEvent
+    from PySide6.QtCore import Qt,QEvent
+    from PySide6.QtGui import QKeyEvent
     from PySide6.QtWidgets import QApplication
     from yoho.app import MainWindow
     from yoho.domain import Transcript
@@ -52,19 +52,16 @@ def exercise(audio, report):
     assert corrected.text=='사용자가 이미 고친 대화' and corrected.versions['text']['ai']
     assert len({s.id for s in w.doc.segments})==len(w.doc.segments)
     row=w.correction_row(edited_id)
-    w.revision_controls.show(row,3)
-    ai=w.revision_controls.buttons['ai']
+    w.table.scrollToItem(w.table.item(row, 3))
+    app.processEvents()
+    buttons = w.revision_controls.visible[(edited_id, 3)]
+    ai, pen = buttons['ai'], buttons['user']
     QApplication.sendEvent(ai,QEvent(QEvent.Type.Enter))
     assert not hasattr(w,'revision_preview') and corrected.text=='사용자가 이미 고친 대화'
-    def double(button):
-        event=QMouseEvent(QEvent.Type.MouseButtonDblClick,QPointF(10,10),QPointF(button.mapToGlobal(QPoint(10,10))),
-            Qt.MouseButton.LeftButton,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier)
-        QApplication.sendEvent(button,event)
-    double(ai)
+    ai.click()
     assert corrected.text==corrected.versions['text']['ai'] and not corrected.text_edited
-    w.revision_controls.show(row,3);pen=w.revision_controls.buttons['user']
     QApplication.sendEvent(pen,QEvent(QEvent.Type.Enter));assert corrected.text==corrected.versions['text']['ai']
-    double(pen);assert corrected.text=='사용자가 이미 고친 대화'
+    pen.click();assert corrected.text=='사용자가 이미 고친 대화'
     w.restore_revision(edited_id,3,'ai');w.begin_correction(edited_id,3)
     editor=w.table.itemDelegate().active_editor
     assert editor.text()==corrected.versions['text']['ai']
@@ -76,7 +73,7 @@ def exercise(audio, report):
     assert w.workspace.flush()
     result={'ok':True,'forced_process_exit':True,'gui_survived':True,'user_edit_preserved':True,
         'ai_alternative_preserved':True,'before_windows':before,'after_windows':w.doc.resume_data['completed'],
-        'sequential_rows':seen,'no_duplicate_ids':True,'explicit_revision_double_click':True,
+        'sequential_rows':seen,'no_duplicate_ids':True,'explicit_revision_single_click':True,
         'ai_base_edit_replaces_user':True}
     w.close();report.write_text(json.dumps(result,indent=2),encoding='utf-8')
 

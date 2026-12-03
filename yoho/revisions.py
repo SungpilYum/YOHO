@@ -8,6 +8,19 @@ def is_edited(segment, field):
     return segment.expression_source=='edited' if field=='expression' else getattr(segment,field+'_edited')
 
 
+def visible_revision(segment, column):
+    """Return stored alternatives, preserving old edits whose original is unknown."""
+    field = FIELDS.get(column)
+    if field is None:
+        return None
+    state = segment.versions.get(field)
+    if state is not None and state.get('user') is not None:
+        return state
+    if state is None and is_edited(segment, field):
+        return {'ai': None, 'user': getattr(segment, field), 'active': 'user'}
+    return None
+
+
 def revision(segment, field):
     if field not in segment.versions:
         edited=is_edited(segment,field)

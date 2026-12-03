@@ -158,6 +158,8 @@ class CorrectionDelegate(QStyledItemDelegate):
         editor.finishing = False
         editor.cancelled = False
         self.active_editor = editor
+        if hasattr(self.window, 'revision_controls'):
+            self.window.revision_controls.schedule()
         if isinstance(editor,QComboBox):
             editor.setStyleSheet(f"font-size:{self.window.transcript_font_size(2)}px")
         def destroyed():
@@ -215,6 +217,8 @@ class CorrectionDelegate(QStyledItemDelegate):
         super().destroyEditor(editor,index)
         if row is not None:
             self.window.table.resizeRowToContents(row)
+        if hasattr(self.window, 'revision_controls'):
+            self.window.revision_controls.schedule()
 
     def setEditorData(self, editor, index):
         row = self.window.correction_row(editor.segment_id)
