@@ -3,6 +3,7 @@ import json
 import re
 import os
 from pathlib import Path
+from time import perf_counter
 from .domain import Transcript, Segment
 from .diarization import speaker_label
 
@@ -101,13 +102,14 @@ def transcription_prompt(language, num_speakers=None, hotwords='', repair=False)
 
 
 def transcribe(audio, language, num_speakers, hotwords, status, progress, cancel,
-               partial=lambda _: None, resume=None, speaker_progress=None):
+               partial=lambda _: None, resume=None, speaker_progress=None,
+               execution=lambda *_: None, profile=lambda *_: None):
     from .speaker_process import SpeakerSession
     stage = speaker_progress or (lambda *_: None)
     report = (lambda p: stage('analyze', p)) if speaker_progress else None
     with SpeakerSession(cancel, report) as session:
         return _transcribe(audio, language, num_speakers, hotwords, status, progress, cancel,
-                           partial, session, resume, stage)
+                           partial, session, resume, stage, execution, profile)
 
 
 def prepare_model(device, dtype, report=lambda *_: None):
@@ -171,8 +173,10 @@ def warmup_model(device, dtype, report):
 
 
 def _transcribe(audio, language, num_speakers, hotwords, status, progress, cancel, partial, executor,
-                resume=None, speaker_progress=lambda *_: None):
+                resume=None, speaker_progress=lambda *_: None, execution=lambda *_: None,
+                profile=lambda *_: None):
     from .engine import check_cancel
+    from .speaker_process import speaker_provider
     from faster_whisper.vad import get_speech_timestamps, VadOptions
     import torch
     from transformers import StoppingCriteria, StoppingCriteriaList
@@ -183,9 +187,13 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
     device_label = {"cuda": "GPU (CUDA)", "mps": "GPU (Apple Metal)", "cpu": "CPU"}[device]
     check_cancel(cancel)
     status("녹음을 읽고 발화 구간을 찾는 중…")
+    started = perf_counter()
     samples = load_audio(audio)
+    profile('audio_decode', perf_counter() - started)
     duration = len(samples) / 16000
+    started = perf_counter()
     speech = get_speech_timestamps(samples, VadOptions(min_silence_duration_ms=350), sampling_rate=16000)
+    profile('vad', perf_counter() - started)
     doc = Transcript(str(Path(audio).resolve()), model=f"{MODEL_REPO}@{MODEL_REVISION}", language=language or "auto",
         speaker_mode="auto" if num_speakers is None else "fixed", requested_speakers=num_speakers,
         detected_speakers=0, diarization_model=f"MOSS joint SATS@{MODEL_REVISION}", processing_state="transcribing")
@@ -200,15 +208,33 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
     # Longer recordings use global acoustic labels to keep identity consistent across windows.
     global_turns = None
     speaker_future = None
+    speaker_started = 0
+
+    def submit_speakers():
+        nonlocal speaker_started
+        speaker_started = perf_counter()
+        execution('speakers', 'pyannote + ERes2Net', speaker_provider())
+        speaker_progress('prepare', -1)
+        return executor.submit(samples, num_speakers)
+
+    def speaker_result():
+        started = perf_counter()
+        turns = speaker_future.result()
+        profile('speaker_wait', perf_counter() - started)
+        profile('speaker_job', perf_counter() - speaker_started)
+        speaker_progress('apply', -1)
+        return turns
+
     if doc.resume_data.get('turns') and doc.resume_data.get('turns_complete_audio',True):
         from .diarization import Turn
         global_turns=[Turn(**t) for t in doc.resume_data['turns']]
+        execution('speakers', '저장된 화자 분석', '작업 파일')
         speaker_progress('cached', -1)
     elif duration > 30:
         status("긴 녹음의 화자 연결을 분석하는 중…")
-        speaker_progress('prepare', -1)
-        speaker_future = executor.submit(samples, num_speakers)
+        speaker_future = submit_speakers()
     else:
+        execution('speakers', 'moss', device)
         speaker_progress('joint', -1)
     groups=[]
     linked_count = 0
@@ -226,7 +252,10 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
     doc.resume_data['silent_windows']=[i for i,(start,end) in enumerate(windows) if not any(t['start']<end*16000 and t['end']>start*16000 for t in speech)]
     partial(doc)
     status(f"정밀 분석 모델 준비 중 · {device_label}…")
+    started = perf_counter()
     model, tokenizer, processor = prepare_model(device, dtype)
+    profile('model_prepare', perf_counter() - started)
+    execution('asr', 'moss', device)
     prompt = transcription_prompt(language, num_speakers, hotwords)
     class Stop(StoppingCriteria):
         def __call__(self, input_ids, scores, **kwargs):
@@ -248,12 +277,16 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
             retry_messages = [{"role": "user", "content": [{"type": "audio", "audio": "local"},
                 {"type": "text", "text": transcription_prompt(language, num_speakers, hotwords, repair=True)}]}]
             text = processor.apply_chat_template(retry_messages, tokenize=False, add_generation_prompt=True)
+        started = perf_counter()
         prepared = processor(text=text, audio=[chunk], max_length=131072, return_tensors="pt")
+        profile('model_inputs', perf_counter() - started)
+        started = perf_counter()
         with accelerator_call(device), torch.inference_mode():
             inputs = move_inputs(prepared, device, dtype)
             output = model.generate(**inputs, max_new_tokens=4096, do_sample=False,
                                     stopping_criteria=StoppingCriteriaList([Stop()]))
             generated = output[0, inputs["input_ids"].shape[1]:].cpu()
+        profile('asr_decode', perf_counter() - started)
         if len(generated) >= 4096:
             raise WindowOutputError("정밀 분석 결과가 길이 제한에 도달했습니다.")
         return tokenizer.decode(generated, skip_special_tokens=True)
@@ -268,11 +301,15 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
         chunks = [samples[round(start*16000):round(end*16000)] for _, (start, end) in batch]
         generated_rows = None
         if decoder is not None:
+            started = perf_counter()
             inputs = processor(text=[rendered] * len(chunks), audio=chunks, max_length=131072, return_tensors="pt")
             if len(chunks) > 1:
                 inputs = left_pad_inputs(inputs, tokenizer.pad_token_id or tokenizer.eos_token_id)
             inputs = move_inputs(inputs, device, dtype)
+            profile('model_inputs', perf_counter() - started)
+            started = perf_counter()
             generated_rows = decoder.decode(inputs, cancel)
+            profile('asr_decode', perf_counter() - started)
         for row, (i, (start, end)) in enumerate(batch):
             check_cancel(cancel)
             try:
@@ -290,8 +327,7 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
                 check_cancel(cancel)
                 status(f"{i+1}/{len(windows)} 구간을 복구하는 중…")
                 if global_turns is None and speaker_future is not None and speaker_future.done():
-                    global_turns = speaker_future.result()
-                    speaker_progress('apply', -1)
+                    global_turns = speaker_result()
                 if global_turns is not None:
                     from .diarization import Turn
                     relative_turns = [Turn(t.start-start, t.end-start, t.speaker) for t in global_turns]
@@ -306,7 +342,11 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
                     from .diarization import diarize
                     local_count = num_speakers if speaker_future is None else None
                     relative_turns = diarize(chunks[row], local_count, cancel=cancel)
+                execution('asr', 'MOSS + Whisper 구간 복구', f'{device_label} + CPU')
+                started = perf_counter()
                 parts = recover_window(chunks[row], language, hotwords, relative_turns, cancel)
+                profile('window_recovery', perf_counter() - started)
+                execution('asr', 'moss', device)
                 recovered_windows += 1
                 from .engine import MODEL_REPO as RECOVERY_REPO, MODEL_REVISION as RECOVERY_REVISION
                 doc.model = f"{MODEL_REPO}@{MODEL_REVISION} + {RECOVERY_REPO}@{RECOVERY_REVISION} (구간 복구 {recovered_windows}개)"
@@ -315,13 +355,11 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
                 segment.end += start
             if speaker_future is None and any(s.speaker == "미지정" for s in parts):
                 status("누락된 화자 표시를 음성으로 확인하는 중…")
-                speaker_progress('prepare', -1)
-                speaker_future = executor.submit(samples, num_speakers)
+                speaker_future = submit_speakers()
             groups.append([(s, s.speaker) for s in parts])
             doc.resume_data.setdefault('raw_speakers',{}).update({s.id:s.speaker for s in parts})
             if global_turns is None and speaker_future is not None and speaker_future.done():
-                global_turns = speaker_future.result()
-                speaker_progress('apply', -1)
+                global_turns = speaker_result()
             if global_turns is not None:
                 link_groups()
             elif speaker_future is not None:
@@ -333,7 +371,7 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
             doc.detected_speakers = None if speaker_future is not None and global_turns is None else len({s.speaker for s in doc.segments if s.speaker != "미지정"})
             doc.resume_data['completed'].append(i)
             doc.resume_data['until']=end
-            if global_turns is not None:
+            if global_turns is not None and not doc.resume_data.get('turns_complete_audio'):
                 from dataclasses import asdict
                 doc.resume_data['turns']=[asdict(t) for t in global_turns]
                 doc.resume_data['turns_complete_audio']=True
@@ -343,8 +381,7 @@ def _transcribe(audio, language, num_speakers, hotwords, status, progress, cance
     if speaker_future is not None:
         status("화자 연결 마무리 중…")
         if global_turns is None:
-            global_turns = speaker_future.result()
-            speaker_progress('apply', -1)
+            global_turns = speaker_result()
         link_groups()
         from dataclasses import asdict
         doc.resume_data['turns']=[asdict(t) for t in global_turns]

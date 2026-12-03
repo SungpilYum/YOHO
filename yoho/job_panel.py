@@ -3,6 +3,10 @@ import time
 from PySide6.QtCore import QObject, QTimer
 from .progress import amounts, clock_text
 
+MODEL_NAMES = {'moss': 'MOSS', 'turbo': 'Whisper large-v3-turbo'}
+DEVICE_NAMES = {'cpu': 'CPU', 'cuda': 'NVIDIA CUDA', 'mps': 'Apple Metal',
+                'coreml': 'Core ML', 'mlx': 'Apple Metal (MLX)'}
+
 
 class JobPanel(QObject):
     def __init__(self, window):

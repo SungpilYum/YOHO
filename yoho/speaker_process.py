@@ -13,6 +13,10 @@ _service = None
 _lock = Lock()
 
 
+def speaker_provider():
+    return os.environ.get('YOHO_SPEAKER_PROVIDER', 'cpu')
+
+
 def _initialize(cancel_event, progress, root, provider):
     global _worker_cancel, _worker_progress, _worker_provider
     _worker_cancel = cancel_event
@@ -136,7 +140,7 @@ class SpeakerSession:
         global _service
         from .engine import model_root
         root = str(model_root())
-        provider = os.environ.get("YOHO_SPEAKER_PROVIDER", "cpu")
+        provider = speaker_provider()
         with _lock:
             if _service is not None and (_service.root != root or _service.provider != provider):
                 _close()

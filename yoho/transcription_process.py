@@ -53,19 +53,27 @@ def publish_snapshot(checkpoint, doc, events, read_ack):
 def transcribe_job(config, events, cancel, checkpoint, *, read_ack=None, report_cache=False):
     from . import engine
     from .runtime import MPSExecutionError
+    from .whisper_backend import WhisperAcceleratorError, release_accelerator
 
-    current=config.get('resume')
+    current = config.get('resume')
+    checkpoint = Path(checkpoint)
+    has_published = False
+    whisper_cpu_retry = False
+
     def publish(doc):
-        nonlocal current
-        current=deepcopy(doc)
+        nonlocal has_published
         publish_snapshot(checkpoint, doc, events, read_ack)
+        has_published = True
     try:
         for attempt in range(3):
+            failed_whisper_device = None
             try:
                 doc=engine.transcribe_session(Path(config['audio']),key=config['key'],language=config['language'],
                     num_speakers=config['num_speakers'],hotwords=config['hotwords'],expressions=config['expressions'],
                     status=lambda v:events.put(('status',v)),progress=lambda v:events.put(('progress',v)),
                     speaker_progress=lambda stage, value: events.put(('speaker_progress', (stage, value))),
+                    execution=lambda *value: events.put(('execution', value)),
+                    whisper_device='cpu' if whisper_cpu_retry else None,
                     cancel=cancel,partial=publish,**({'resume':current} if current and current.resume_data else {}))
                 publish(doc)
                 info = None
@@ -75,12 +83,23 @@ def transcribe_job(config, events, cancel, checkpoint, *, read_ack=None, report_
                                                    if isinstance(key, tuple) and key[0] == 'moss')}
                 events.put(('result', info))
                 return
+            except WhisperAcceleratorError as error:
+                if whisper_cpu_retry:
+                    raise
+                whisper_cpu_retry = True
+                failed_whisper_device = error.device
             except Exception as exc:
                 mps_error = isinstance(exc, MPSExecutionError)
                 keep_gpu = os.environ.get('YOHO_SPEAKER_PROVIDER') in ('cuda', 'coreml')
                 if attempt == (1 if keep_gpu else 2) or not (mps_error or isinstance(exc, MemoryError) or 'out of memory' in str(exc).lower()):
                     raise
             # Leave the exception scope before releasing model references held by its traceback.
+            if has_published:
+                current = decode_document(checkpoint.read_text(encoding='utf-8'))
+            if failed_whisper_device:
+                release_accelerator(failed_whisper_device)
+                events.put(('status', 'Whisper GPU 실행에 실패해 저장된 위치부터 CPU로 이어서 처리합니다…'))
+                continue
             from .runtime import clear_models
             clear_models()
             os.environ['YOHO_MOSS_BATCH_SIZE'] = '1'
@@ -145,8 +164,8 @@ class TranscriptionWorker(Worker):
                     if kind == 'partial' and read_ack is not None:
                         read_ack.set()
                     value = decode_document(contents)
-                if kind == 'speaker_progress':
-                    self.speaker_progress.emit(*value)
+                if kind in ('speaker_progress', 'execution'):
+                    getattr(self, kind).emit(*value)
                 elif kind == 'cancelled':
                     self.cancelled.emit()
                 else:

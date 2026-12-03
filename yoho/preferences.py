@@ -14,6 +14,7 @@ class Preferences:
     expressions: bool = False
     filler_parentheses: bool = False
     transcript_font_px: int = 16
+    layout_density: str = 'standard'
     theme: str = 'light'
     light_ai: str = '#000000'
     light_user: str = '#1565c0'
@@ -42,6 +43,8 @@ class Preferences:
                 return cls()
             if type(p.transcript_font_px) is not int or not 12 <= p.transcript_font_px <= 30:
                 p.transcript_font_px = 16
+            if p.layout_density not in ('standard', 'compact'):
+                p.layout_density = 'standard'
             return p
         except (OSError, ValueError, TypeError):
             return cls()

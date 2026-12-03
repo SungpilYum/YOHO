@@ -6,6 +6,7 @@ class Worker(QThread):
     status = Signal(str)
     progress = Signal(int)
     speaker_progress = Signal(str, int)
+    execution = Signal(str, str, str)
     result = Signal(object)
     error = Signal(str)
     partial = Signal(object)

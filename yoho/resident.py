@@ -12,9 +12,17 @@ def prepare_engine(key, report):
 
     if key == 'turbo':
         from .engine import prepare_whisper
-        report(20, 'Whisper 모델을 CPU에 준비하는 중…')
-        prepare_whisper()
-        return 'cpu'
+        from .whisper_backend import preferred_device
+        device = preferred_device()
+        report(20, 'Whisper 모델을 준비하는 중…')
+        try:
+            prepare_whisper(device)
+        except (ImportError, OSError, RuntimeError, MemoryError):
+            if device == 'cpu':
+                raise
+            device = 'cpu'
+            prepare_whisper(device)
+        return device
 
     from .moss import warmup_model
     report(8, 'CPU/GPU 실행 환경 확인 중…')
@@ -36,7 +44,7 @@ def serve(commands, events, cancel, shutdown, read_ack):
         nonlocal prepared_speakers
         # Windows bundles CUDA; the Apple Silicon build uses Core ML for ONNX
         # speaker models and Metal for MOSS.
-        provider = {'cuda': 'cuda', 'mps': 'coreml'}.get(device, 'cpu')
+        provider = {'cuda': 'cuda', 'mps': 'coreml', 'mlx': 'coreml'}.get(device, 'cpu')
         if provider == 'cuda' and sys.platform != 'win32':
             provider = 'cpu'
         os.environ['YOHO_SPEAKER_PROVIDER'] = provider
@@ -53,7 +61,11 @@ def serve(commands, events, cancel, shutdown, read_ack):
                 try:
                     device = prepare_engine(data, lambda value, label: events.put(('stage', (value, label))))
                     events.put(('stage', (96, '화자 구분 모델을 준비하는 중…')))
-                    prepare_speakers(device)
+                    if data == 'turbo' and device == 'cpu':
+                        from .runtime import device_spec
+                        prepare_speakers(device_spec()[0])
+                    else:
+                        prepare_speakers(device)
                     events.put(('ready', {'pid': os.getpid(), 'device': device,
                                          'speaker_device': prepared_speakers,
                                          'model_loads': sum(cache_stats().values())}))

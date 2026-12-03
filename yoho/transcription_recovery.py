@@ -1,21 +1,15 @@
 """Bounded, offline recovery for invalid MOSS output; never the default path."""
-import os
-
-
 class WindowOutputError(RuntimeError):
     pass
 
 
 def recover_window(samples, language, hotwords, turns, cancel):
-    from .engine import check_cancel, model_path, ready
-    from .runtime import cached_model
+    from .engine import check_cancel, prepare_whisper, ready
     from .diarization import attribute_segment
-    from faster_whisper import WhisperModel
     check_cancel(cancel)
     if not ready('turbo'):
         raise WindowOutputError('동봉된 보조 전사 모델을 읽을 수 없습니다. YOHO를 다시 설치해 주세요.')
-    model=cached_model('whisper',lambda:WhisperModel(str(model_path('turbo')),device='cpu',compute_type='int8',
-        cpu_threads=min(8,os.cpu_count() or 4),local_files_only=True))
+    model = prepare_whisper('cpu')
     check_cancel(cancel)
     segments,_=model.transcribe(samples,language=language or None,beam_size=5,vad_filter=True,
         vad_parameters={'min_silence_duration_ms':400},word_timestamps=True,

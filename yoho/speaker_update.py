@@ -84,6 +84,8 @@ def child(config,events,cancel,checkpoint, *, resident=False):
     try:
         events.put(('status','완료된 음성 범위의 화자를 새로 분석하는 중…'))
         events.put(('speaker_progress', ('audio' if resident else 'prepare', -1)))
+        from .speaker_process import speaker_provider
+        events.put(('execution', ('speakers', 'pyannote + ERes2Net', speaker_provider() if resident else 'cpu')))
         def report(value):
             update = ('apply', -1) if value == 100 else ('analyze', value)
             events.put(('speaker_progress', update))

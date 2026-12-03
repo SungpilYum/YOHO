@@ -43,7 +43,6 @@ class RevisionControls(QObject):
             button.setText(text)
             button.setAccessibleName(name)
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            button.setFixedSize(27, 24)
             if source == 'user':
                 button.setIcon(self.window._edited_icon)
             button.clicked.connect(lambda _checked, button=button, source=source: self.restore(button, source))
@@ -93,5 +92,7 @@ class RevisionControls(QObject):
             for offset, (source, button) in enumerate(pair.items()):
                 button.revision_cell = cell
                 button.setEnabled(state.get(source) is not None)
-                button.move(rect.left() + 3, rect.top() + 3 + offset * 25)
+                height = self.window.revision_button_height()
+                button.setFixedSize(27, height)
+                button.move(rect.left() + 3, rect.top() + 3 + offset * (height + 1))
                 button.show()

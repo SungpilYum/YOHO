@@ -223,7 +223,8 @@ class CorrectionDelegate(QStyledItemDelegate):
             if hasattr(editor,'initial_value') and editor.text()!=editor.initial_value:color=getattr(self.window.preferences,self.window.preferences.theme+'_user')
         from .theme import theme_color
         background=theme_color(self.window.preferences,'base')
-        editor.setStyleSheet(f'font-size:{self.window.transcript_font_size(col)}px;color:{color};padding:9px 11px;border:1px solid #247C73;border-radius:3px;background:{background};')
+        padding = self.window.transcript_row_padding()
+        editor.setStyleSheet(f'font-size:{self.window.transcript_font_size(col)}px;color:{color};padding:{padding}px 11px;border:1px solid #247C73;border-radius:3px;background:{background};')
 
     def text_changed(self, editor):
         self.style_text_editor(editor,editor.column)
@@ -237,7 +238,9 @@ class CorrectionDelegate(QStyledItemDelegate):
         layout=editor.document().documentLayout()
         while block.isValid():
             height+=layout.blockBoundingRect(block).height();block=block.next()
-        target=max(70,min(round(height)+26,max(140,self.window.table.viewport().height()-8)))
+        padding = self.window.transcript_row_padding()
+        target = max(self.window.minimum_transcript_row_height(),
+                     min(round(height) + 2 * padding + 6, max(140, self.window.table.viewport().height() - 8)))
         if self.window.table.rowHeight(row)!=target:
             table = self.window.table
             anchor = table.capture_anchor()

@@ -175,12 +175,20 @@ class TranscriptDelegate(CorrectionDelegate):
         option.palette.setColor(QPalette.ColorRole.HighlightedText,color)
 
     def sizeHint(self, option, index):
-        if self.window.table.columns.is_collapsed(index.column()):return QSize(16,70)
+        minimum = self.window.minimum_transcript_row_height()
+        if self.window.table.columns.is_collapsed(index.column()):
+            return QSize(16, minimum)
         opt=QStyleOptionViewItem(option)
         self.initStyleOption(opt,index)
-        width=max(40,self.window.table.columnWidth(index.column())-60)
-        height=opt.fontMetrics.boundingRect(QRect(0,0,width,10000),Qt.TextFlag.TextWordWrap,str(index.data() or '')).height()
-        return QSize(width+24,max(70,height+26))
+        segment = self.window.doc.segments[index.row()]
+        revised = visible_revision(segment, index.column()) is not None
+        inset = 36 if revised else 0
+        width = max(1, self.window.table.columnWidth(index.column()) - 26 - inset)
+        height = opt.fontMetrics.boundingRect(QRect(0, 0, width, 100000),
+                    Qt.TextFlag.TextWordWrap | Qt.TextFlag.TextWrapAnywhere, str(index.data() or '')).height()
+        if revised:
+            minimum = max(minimum, self.window.revision_button_height() * 2 + 7)
+        return QSize(width + 26 + inset, max(minimum, height + self.window.transcript_row_padding() * 2 + 4))
 
     def paint(self, painter, option, index):
         opt=QStyleOptionViewItem(option)

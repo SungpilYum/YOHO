@@ -1,5 +1,7 @@
-"""Compare offline MOSS runs with a strict device requirement."""
+"""Profile offline transcription with a strict execution-device check."""
 import argparse
+from collections import defaultdict
+from difflib import SequenceMatcher
 import hashlib
 import json
 import os
@@ -8,6 +10,7 @@ import platform
 import socket
 import subprocess
 import time
+import re
 
 from . import __version__
 from .domain import atomic_write
@@ -30,10 +33,13 @@ def run(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('audio', type=Path)
     parser.add_argument('report', type=Path)
-    parser.add_argument('--device', choices=['cpu', 'mps', 'cuda'], required=True)
+    parser.add_argument('--device', choices=['cpu', 'mps', 'cuda', 'mlx'], required=True)
+    parser.add_argument('--model', choices=['moss', 'turbo'], default='moss')
+    parser.add_argument('--compare-cpu', action='store_true')
+    parser.add_argument('--runs', type=int, choices=[1, 2], default=2)
+    parser.add_argument('--speaker-provider', choices=['cpu', 'cuda', 'coreml'], default='cpu')
     parser.add_argument('--language', choices=['en', 'ko'], default='en')
     args = parser.parse_args(argv)
-    os.environ['YOHO_DEVICE'] = args.device
     os.environ['HF_HUB_OFFLINE'] = '1'
     os.environ['TRANSFORMERS_OFFLINE'] = '1'
     # A separate worker launched via spawn imports the package's offline defaults.
@@ -43,45 +49,92 @@ def run(argv):
 
     socket.socket.connect = offline
     socket.create_connection = offline
-    result = {'ok': False, 'version': __version__, 'requested_device': args.device}
+    result = {'ok': False, 'version': __version__, 'model': args.model, 'requested_device': args.device}
     try:
-        started = time.perf_counter()
-        import torch
-        from .engine import transcribe_session
-        from .moss import MODEL_REVISION
-        from .runtime import device_spec
-
-        device, dtype = device_spec()
-        initialization = time.perf_counter() - started
-        result.update(device=device, dtype=str(dtype), hardware=hardware_name(device, torch),
-                      platform=platform.platform(), torch=torch.__version__, model_revision=MODEL_REVISION,
-                      language=args.language, speakers=2, initialization_s=round(initialization, 3))
-        if device != args.device:
-            raise RuntimeError(f'Requested {args.device}, but this environment selected {device}')
         with args.audio.open('rb') as audio:
             result['audio_sha256'] = hashlib.file_digest(audio, 'sha256').hexdigest()
-        runs = []
-        for name in ('cold', 'warm'):
-            first_row = None
-            started = time.perf_counter()
+        baseline = None
+        if args.compare_cpu:
+            from .speaker_process import close_speaker_worker
+            from .runtime import clear_models
+            baseline, cpu_doc = measure(args, 'cpu')
+            close_speaker_worker()
+            clear_models()
+        acceleration, gpu_doc = measure(args, args.device)
+        result.update(acceleration, ok=True)
+        if baseline:
+            def dialogue(doc):
+                return re.sub(r'[^\w]+', '', ' '.join(s.text for s in doc.segments).casefold())
 
-            def partial(doc):
-                nonlocal first_row
-                if doc.segments and first_row is None:
-                    first_row = time.perf_counter() - started
-
-            doc = transcribe_session(args.audio, key='moss', language=args.language, num_speakers=2,
-                                     expressions=False, partial=partial)
-            elapsed = time.perf_counter() - started
-            duration = doc.resume_data.get('duration', 0)
-            if first_row is None or not duration or not doc.resume_data.get('complete'):
-                raise RuntimeError('Benchmark needs a completed transcript with spoken audio')
-            runs.append({'run': name, 'first_rows_s': round(first_row, 3), 'total_s': round(elapsed, 3),
-                         'audio_s': duration, 'audio_seconds_per_second': round(duration / elapsed, 3),
-                         'rows': len(doc.segments), 'detected_speakers': doc.detected_speakers,
-                         'used_window_recovery': '구간 복구' in doc.model})
-        result.update(ok=True, runs=runs)
+            original, accelerated = dialogue(cpu_doc), dialogue(gpu_doc)
+            similarity = SequenceMatcher(None, original, accelerated, autojunk=False).ratio()
+            result['cpu'] = baseline
+            result['comparison'] = {
+                'elapsed_speedup': round(baseline['runs'][-1]['total_s'] / acceleration['runs'][-1]['total_s'], 3),
+                'asr_speedup': round(baseline['runs'][-1]['stages_s']['asr_decode'] /
+                                     acceleration['runs'][-1]['stages_s']['asr_decode'], 3),
+                'normalized_text_similarity': round(similarity, 4),
+                'same_speaker_count': cpu_doc.detected_speakers == gpu_doc.detected_speakers,
+                'same_language': cpu_doc.language == gpu_doc.language,
+            }
     except Exception as error:
         result['error'] = f'{type(error).__name__}: {error}'
     atomic_write(args.report, json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result['ok'] else 1
+
+
+def measure(args, device):
+    os.environ['YOHO_DEVICE'] = 'mps' if device == 'mlx' else device
+    os.environ['YOHO_SPEAKER_PROVIDER'] = args.speaker_provider
+    started = time.perf_counter()
+    import torch
+    from .engine import MODEL_REVISION as whisper_revision, transcribe_session
+    from .moss import MODEL_REVISION as moss_revision
+    from .runtime import device_spec
+    from .whisper_backend import preferred_device
+
+    if args.model == 'moss':
+        actual, dtype = device_spec()
+    else:
+        actual = preferred_device()
+        dtype = {'cuda': 'int8_float16', 'cpu': 'int8', 'mlx': 'float16'}[actual]
+    if actual != device:
+        raise RuntimeError(f'Requested {device}, but this environment selected {actual}')
+    initialization = time.perf_counter() - started
+    data = dict(device=actual, dtype=str(dtype), hardware=hardware_name(actual, torch),
+                platform=platform.platform(), torch=torch.__version__,
+                model_revision=moss_revision if args.model == 'moss' else whisper_revision,
+                language=args.language, speaker_provider=args.speaker_provider,
+                speakers=2, initialization_s=round(initialization, 3), runs=[])
+    for name in ('cold', 'warm')[:args.runs]:
+        first_row = None
+        stages = defaultdict(float)
+        backends = {}
+        started = time.perf_counter()
+
+        def partial(doc):
+            nonlocal first_row
+            if doc.segments and first_row is None:
+                first_row = time.perf_counter() - started
+
+        def profile(name, elapsed):
+            stages[name] += elapsed
+
+        def execution(phase, model, device):
+            backends[phase] = {'model': model, 'device': device}
+
+        doc = transcribe_session(args.audio, key=args.model, language=args.language, num_speakers=2,
+                                 expressions=False, partial=partial, profile=profile, execution=execution,
+                                 whisper_device=actual if args.model == 'turbo' else None)
+        elapsed = time.perf_counter() - started
+        duration = doc.resume_data.get('duration', 0)
+        if first_row is None or not duration or not doc.resume_data.get('complete'):
+            raise RuntimeError('Benchmark needs a completed transcript with spoken audio')
+        if backends.get('asr', {}).get('device') != device:
+            raise RuntimeError(f'ASR execution did not confirm {device}')
+        data['runs'].append({'run': name, 'first_rows_s': round(first_row, 3), 'total_s': round(elapsed, 3),
+                     'audio_s': duration, 'audio_seconds_per_second': round(duration / elapsed, 3),
+                     'rows': len(doc.segments), 'detected_speakers': doc.detected_speakers,
+                     'used_window_recovery': '구간 복구' in doc.model,
+                     'backends': backends, 'stages_s': {key: round(value, 4) for key, value in stages.items()}})
+    return data, doc

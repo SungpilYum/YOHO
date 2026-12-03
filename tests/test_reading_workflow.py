@@ -32,10 +32,12 @@ def view(tmp_path,monkeypatch):
 
 def test_enter_shift_enter_tab_keep_user_chosen_pixel_position(view):
     app,w,_=view
-    w.table.verticalScrollBar().setValue(600);pump(app)
+    scroll = w.table.verticalScrollBar()
+    scroll.setValue(scroll.value() + w.table.rowViewportPosition(11) - 55)
+    pump(app)
     w.begin_correction(w.doc.segments[11].id,3);pump(app)
     chosen=w.table.rowViewportPosition(11)
-    assert 0 < chosen < w.table.viewport().height()-70
+    assert 0 < chosen < w.table.viewport().height() - w.table.rowHeight(11)
     for row in (12,13,14,15,16):
         QTest.keyClick(w.table.itemDelegate().active_editor,Qt.Key.Key_Return);pump(app)
         assert w.table.currentRow()==row

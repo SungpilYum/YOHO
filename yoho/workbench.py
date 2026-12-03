@@ -9,7 +9,7 @@ from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPen
 from PySide6.QtWidgets import (
     QApplication, QAbstractSpinBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
     QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QPushButton, QSpinBox,
-    QPlainTextEdit, QStackedWidget, QStyle, QStyleOptionViewItem, QTabBar, QTextEdit, QToolButton, QVBoxLayout, QWidget,
+    QPlainTextEdit, QStackedWidget, QStyle, QStyleOptionViewItem, QSystemTrayIcon, QTabBar, QTextEdit, QToolButton, QVBoxLayout, QWidget,
     QWidgetAction,
 )
 
@@ -186,6 +186,8 @@ class WorkPane(MainWindow):
                 action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.workspace.writer.saved.connect(self.on_workspace_saved)
         self.player.durationChanged.connect(self.media_changed)
+        self.job_completed.connect(lambda title: self.shell.notify_completed(self, title))
+        self.apply_layout_density()
 
     @property
     def colors(self):
@@ -299,6 +301,13 @@ class WorkPane(MainWindow):
         if self.doc is not None:
             self.refresh_table()
             self.resize_transcript_rows()
+
+    def apply_layout_density(self):
+        compact = self.preferences.layout_density == 'compact'
+        self.centralWidget().layout().setContentsMargins(*( (14, 8, 14, 9) if compact else (28, 19, 28, 20)))
+        self.centralWidget().layout().setSpacing(5 if compact else 10)
+        self.seek.setMinimumHeight(32 if compact else 48)
+        self.resize_transcript_rows()
 
     def build_editor(self):
         page, layout = self.page_layout(None)
@@ -677,12 +686,27 @@ class Workbench(QMainWindow, LibraryActions):
         row = QHBoxLayout(shell)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(0)
-        row.addWidget(self.build_sidebar())
+        self.sidebar = self.build_sidebar()
+        row.addWidget(self.sidebar)
         main = QVBoxLayout()
         main.setContentsMargins(0, 0, 0, 0)
         main.setSpacing(0)
         row.addLayout(main, 1)
-        main.addWidget(self.build_top_bar())
+        self.top_bar = self.build_top_bar()
+        main.addWidget(self.top_bar)
+        self.completion_banner = QFrame()
+        self.completion_banner.setObjectName('notice')
+        notification = QHBoxLayout(self.completion_banner)
+        self.completion_text = label('')
+        notification.addWidget(self.completion_text, 1)
+        notification.addWidget(button('작업 보기', self.open_completed_job, 'plain'))
+        notification.addWidget(button('닫기', self.completion_banner.hide, 'plain'))
+        self.completion_banner.hide()
+        main.addWidget(self.completion_banner)
+        self.completed_pane = None
+        self.notification_timer = QTimer(self, singleShot=True, interval=8000)
+        self.notification_timer.timeout.connect(self.completion_banner.hide)
+        self.notification_tray = None
         self.pages = QStackedWidget()
         self.editor_stack = QStackedWidget()
         main.addWidget(self.pages, 1)
@@ -705,8 +729,32 @@ class Workbench(QMainWindow, LibraryActions):
         self.addAction(open_action)
         QApplication.instance().installEventFilter(self)
         self.show_page("home")
+        self.apply_layout_density()
         self.apply_colors()
         self.update_history_buttons()
+
+    def notify_completed(self, pane, title):
+        self.completed_pane = pane
+        self.completion_text.setText(title)
+        self.completion_banner.show()
+        self.notification_timer.start()
+        if (not self.isActiveWindow() and QSystemTrayIcon.isSystemTrayAvailable()
+                and QSystemTrayIcon.supportsMessages() and not self.windowIcon().isNull()):
+            if self.notification_tray is None:
+                self.notification_tray = QSystemTrayIcon(self.windowIcon(), self)
+                self.notification_tray.setToolTip('YOHO')
+                self.notification_tray.messageClicked.connect(self.open_completed_job)
+                self.notification_tray.show()
+            self.notification_tray.showMessage('YOHO', title, QSystemTrayIcon.MessageIcon.Information, 8000)
+
+    def open_completed_job(self):
+        self.completion_banner.hide()
+        if self.completed_pane in self.panes():
+            self.activate_tab(self.completed_pane)
+        if self.isMinimized():
+            self.showNormal()
+        self.raise_()
+        self.activateWindow()
 
     def build_sidebar(self):
         rail = QFrame()
@@ -855,6 +903,12 @@ class Workbench(QMainWindow, LibraryActions):
         self.font_control.setValue(self.preferences.transcript_font_px)
         self.font_control.valueChanged.connect(self.change_font_size)
         form.addRow("테마", self.theme_selector)
+        self.density_selector = QComboBox()
+        self.density_selector.addItem('기본', 'standard')
+        self.density_selector.addItem('작은 화면', 'compact')
+        self.density_selector.setCurrentIndex(self.density_selector.findData(self.preferences.layout_density))
+        self.density_selector.currentIndexChanged.connect(self.change_layout_density)
+        form.addRow('화면 배치', self.density_selector)
         form.addRow("축어록 글자 크기", self.font_control)
         body.addLayout(form)
         layout.addWidget(card)
@@ -1123,6 +1177,28 @@ class Workbench(QMainWindow, LibraryActions):
             pane.update_editor_header()
         self.preferences.save()
 
+    def change_layout_density(self, _index):
+        self.preferences.layout_density = self.density_selector.currentData()
+        self.apply_layout_density()
+        self.apply_colors()
+        self.preferences.save()
+
+    def apply_layout_density(self):
+        compact = self.preferences.layout_density == 'compact'
+        self.setMinimumSize(*( (760, 500) if compact else (920, 625)))
+        self.sidebar.setFixedWidth(143 if compact else 177)
+        self.top_bar.layout().setContentsMargins(*( (10, 3, 10, 3) if compact else (20, 8, 21, 8)))
+        self.tabs.setIconSize(QSize(15, 15) if compact else QSize(18, 18))
+        for control in self.nav.values():
+            control.setIconSize(QSize(17, 17) if compact else QSize(22, 22))
+            control.setMinimumHeight(32 if compact else 43)
+        for page in self.page_widgets.values():
+            if page.layout() is not None:
+                page.layout().setContentsMargins(*( (16, 11, 16, 11) if compact else (29, 22, 29, 21)))
+                page.layout().setSpacing(8 if compact else 13)
+        for pane in self.panes():
+            pane.apply_layout_density()
+
     def open_settings(self):
         dialog = SettingsDialog(self.preferences, self, light=self.light)
         result = dialog.exec()
@@ -1153,12 +1229,19 @@ class Workbench(QMainWindow, LibraryActions):
     def apply_colors(self):
         register_fonts()
         self.control_icons = self.control_art.icons(self.preferences.theme, self.colors)
-        QApplication.instance().setStyleSheet(STYLES.substitute(self.colors, family=FONT_FAMILY, **self.control_icons))
+        compact = self.preferences.layout_density == 'compact'
+        css = STYLES.substitute(self.colors, family=FONT_FAMILY, **self.control_icons)
+        if compact:
+            css += ('QPushButton {padding:3px 8px;min-height:18px;} '
+                    'QPushButton#nav {padding-left:8px;} QTabBar::tab {padding:4px 7px;} '
+                    'QComboBox {padding:3px 23px 3px 7px;} QHeaderView::section {padding:5px 6px;} '
+                    'QLabel#previewPageTitle {font-size:19px;}')
+        QApplication.instance().setStyleSheet(css)
         self.home_drop.update_icon(self.colors)
         self.trash_target.update_icon(self.colors)
         self.undo_button.setIcon(icon("undo", self.colors))
         self.redo_button.setIcon(icon("redo", self.colors))
-        logo = brand_logo(self.preferences.theme, icon_size=43, wordmark_height=27)
+        logo = brand_logo(self.preferences.theme, icon_size=34 if compact else 43, wordmark_height=22 if compact else 27)
         if logo.isNull():
             self.logo.setText("YOHO")
         else:

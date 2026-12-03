@@ -81,3 +81,5 @@ python3.13 bootstrap.py build --installer
 `.github/workflows/macos-release.yml`은 무료 표준 `macos-15` arm64 실행 환경에서 같은 과정을 실행합니다. 먼저 현재 커밋을 가리키는 `v0.11.0-macos.N` 태그를 push하고 Actions에서 해당 태그를 입력해 실행합니다. 회귀 검사, 읽기 전용 배포 이미지 안의 앱에서 실제 오프라인 변환·화자 분석·편집·재생·강제 종료 후 저장 복구를 통과해야 Mac 미리보기 Release를 게시합니다. Windows 최신 Release는 유지합니다. 큰 설치 파일은 Actions artifact에 중복 보관하지 않고 Releases로 보내고 작은 검증 보고서만 7일 보관합니다.
 
 무료 실행 환경의 RAM·디스크 한도 안에서 진행합니다. 배포 검사에서 CPU 경로를 기본 확인하고, 호스트가 Metal을 노출하는 경우 동봉 앱의 MPS 벤치마크도 검증합니다. 실기기 MPS 시험과 Windows CUDA 비교에는 같은 음성으로 `python run_yoho.py --benchmark-moss <audio> <report.json> --device mps`를 실행합니다. Windows NVIDIA 환경의 장치 값은 `cuda`입니다. [Mac 설치 및 비교 안내](INSTALL-MACOS.md)
+
+벤치마크는 오디오 읽기, 모델 준비, 전사와 화자 분석에 사용한 시간을 기록합니다. Whisper CUDA의 CPU 대비 비교는 `--model turbo --device cuda --compare-cpu`를 사용합니다. Apple Silicon용 Whisper MLX는 `YOHO_MAC_WHISPER_MLX=1`로 설치·빌드 범위에 포함하고 `--model turbo --device mlx --compare-cpu`로 비교합니다. GitHub의 `whisper_metal` 배포 옵션은 소스와 패키지 모두에서 실제 Metal 장치, 속도 향상, 전사 결과를 확인한 뒤에만 배포합니다.

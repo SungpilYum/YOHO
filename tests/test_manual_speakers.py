@@ -50,5 +50,6 @@ def test_cancelled_manual_analysis_never_activates_a_partial_result(tmp_path,mon
     assert not target.exists()
     assert events.get()[0] == 'status'
     assert events.get() == ('speaker_progress', ('prepare', -1))
+    assert events.get() == ('execution', ('speakers', 'pyannote + ERes2Net', 'cpu'))
     assert events.get() == ('cancelled', None)
     assert events.empty()

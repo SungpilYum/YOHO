@@ -73,6 +73,11 @@ def cache_stats():
         return dict(_loads)
 
 
+def forget_model(role):
+    with _lock:
+        _models.pop(role, None)
+
+
 def release_audio():
     with _lock:
         _audio.clear()

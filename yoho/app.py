@@ -1,6 +1,6 @@
 import sys
 from pathlib import Path
-from PySide6.QtCore import Qt, QUrl, QTimer, QSignalBlocker
+from PySide6.QtCore import Qt, QUrl, QTimer, QSignalBlocker, Signal
 from PySide6.QtGui import QAction, QKeySequence, QIcon, QPixmap, QPainter, QPen, QColor
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
@@ -27,6 +27,7 @@ def supported_file(path):
 
 
 class MainWindow(QMainWindow):
+    job_completed = Signal(str)
     ready_to_transcribe = '준비됐습니다. 시작을 누르면 변환하고 작업을 자동 저장합니다.'
 
     def __init__(self, preferences=None, workspace_root=None, workspace_enabled=True, *, light=False, inference=None):
@@ -179,7 +180,7 @@ class MainWindow(QMainWindow):
         for col, width in [(0, 112), (1, 112), (2, 142)]:
             self.table.setColumnWidth(col, width)
         self.table.verticalHeader().setVisible(False)
-        self.table.verticalHeader().setMinimumSectionSize(70)
+        self.table.verticalHeader().setMinimumSectionSize(self.minimum_transcript_row_height())
         self.table.setShowGrid(False)
         from .columns import ColumnControls
         self.table.columns=ColumnControls(self.table)
@@ -245,6 +246,15 @@ class MainWindow(QMainWindow):
         panel.addLayout(meters)
         self.timing_caption=QLabel('');self.timing_caption.setWordWrap(True);self.timing_caption.setObjectName('metadata')
         panel.addWidget(self.timing_caption)
+        self.execution_labels = {}
+        for phase in ('asr', 'speakers'):
+            badge = QLabel()
+            badge.setObjectName('metadata')
+            badge.setWordWrap(True)
+            badge.hide()
+            panel.addWidget(badge)
+            self.execution_labels[phase] = badge
+        self._completed_job = None
         self.status=QLabel('녹음은 외부 서버로 전송되지 않습니다.');self.status.setWordWrap(True);self.status.setObjectName('status')
         panel.addWidget(self.status)
         layout.insertWidget(3,self.progress_box)
@@ -283,24 +293,35 @@ class MainWindow(QMainWindow):
     def transcript_font_size(self, column):
         return self.preferences.transcript_font_px - (0 if column == 3 else 3 if column in (0,1) else 2)
 
+    def transcript_row_padding(self):
+        return 4 if self.preferences.layout_density == 'compact' else 8
+
+    def minimum_transcript_row_height(self):
+        return self.preferences.transcript_font_px + self.transcript_row_padding() * 2 + 10
+
+    def revision_button_height(self):
+        return 18 if self.preferences.layout_density == 'compact' else 24
+
     def resize_transcript_rows(self):
         anchor = self.table.capture_anchor()
+        self.table.verticalHeader().setMinimumSectionSize(self.minimum_transcript_row_height())
         self.table.resizeRowsToContents()
         self.table.restore_anchor(anchor)
+        delegate = self.table.itemDelegate()
+        if delegate.editing_cell() is not None and delegate.active_editor.column in (3, 4):
+            delegate.style_text_editor(delegate.active_editor, delegate.active_editor.column)
 
     def zoom_transcript(self, steps):
         size = max(12, min(30, self.preferences.transcript_font_px + steps))
         if size == self.preferences.transcript_font_px:
             return
-        anchor = self.table.capture_anchor()
         self.preferences.transcript_font_px = size
+        self.resize_transcript_rows()
         editor = self.table.itemDelegate().active_editor
         if editor is not None:
             from shiboken6 import isValid
-            if isValid(editor):
-                self.table.itemDelegate().style_text_editor(editor,editor.column) if editor.column in (3,4) else editor.setStyleSheet(f'font-size:{self.transcript_font_size(2)}px')
-        self.table.resizeRowsToContents()
-        self.table.restore_anchor(anchor)
+            if isValid(editor) and editor.column == 2:
+                editor.setStyleSheet(f'font-size:{self.transcript_font_size(2)}px')
         self.table.viewport().update()
         self._zoom_save_timer.start(600)
 
@@ -831,6 +852,7 @@ class MainWindow(QMainWindow):
         self.dirty=True;self.refresh_table();self.workspace.mark(data=True);self.workspace.save_now(checkpoint=True)
         self.job_panel.speaker_progress('complete', 100)
         self.status.setText('완료된 음성 범위의 화자를 새로 분석했습니다. 대화와 사용자 수정은 유지했습니다.')
+        self._completed_job = '화자 분석 완료'
 
     def start_transcription(self):
         if self.light or not self.doc or self.worker:
@@ -867,7 +889,7 @@ class MainWindow(QMainWindow):
         self.workspace.save_now()
         self.launch(lambda w: engine.transcribe_session(audio, key=pref.engine, language=pref.language,
             status=w.status.emit, progress=w.progress.emit, cancel=w.cancel,
-            speaker_progress=w.speaker_progress.emit,
+            speaker_progress=w.speaker_progress.emit, execution=w.execution.emit,
             num_speakers=count, hotwords=pref.hotwords, expressions=pref.expressions,
             partial=getattr(w, "publish", lambda _: None)), self.transcribed)
 
@@ -878,6 +900,16 @@ class MainWindow(QMainWindow):
         from copy import deepcopy
         signature=self.doc.resume_data.get('signature',{})
         if not signature:return
+        selected, saved = self.preferences.engine, signature['engine']
+        if selected != saved:
+            from .job_panel import MODEL_NAMES
+            message = (f"설정의 기본 모델은 {MODEL_NAMES.get(selected, selected)}입니다.\n"
+                       f"이 작업은 {MODEL_NAMES.get(saved, saved)}로 시작했습니다.\n\n"
+                       "기존 작업의 모델로 전사를 이어서 진행할까요?")
+            if QMessageBox.warning(self, "전사 모델이 다릅니다", message,
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                return
         self._retranscription_edits={s.id:deepcopy(s) for s in self.doc.segments if s.revision_unmatched}
         self._retranscription_map={}
         config=dict(audio=self.doc.audio_path,key=signature['engine'],language=signature['language'],
@@ -887,7 +919,7 @@ class MainWindow(QMainWindow):
         self.doc.processing_state='transcribing';self.refresh_count()
         self.launch(lambda w:engine.transcribe_session(Path(config['audio']),**{k:v for k,v in config.items() if k!='audio'},
             status=w.status.emit,progress=w.progress.emit,cancel=w.cancel,partial=w.publish,
-            speaker_progress=w.speaker_progress.emit),self.transcribed)
+            speaker_progress=w.speaker_progress.emit, execution=w.execution.emit),self.transcribed)
 
     def analyze_expressions(self):
         if self.light or not self.doc or not self.doc.segments or self.worker:
@@ -914,6 +946,14 @@ class MainWindow(QMainWindow):
         elif doc.expression_status == "완료":
             message += " 비언어은 AI 추정이며 두 번 클릭해 수정할 수 있습니다."
         self.status.setText(message if doc.segments else "음성 구간을 찾지 못했습니다.")
+        self._completed_job = '전사 완료' if doc.segments else '전사 완료 · 음성 구간 없음'
+
+    def show_execution(self, phase, model, device):
+        from .job_panel import DEVICE_NAMES, MODEL_NAMES
+        badge = self.execution_labels[phase]
+        prefix = '전사' if phase == 'asr' else '화자 연결'
+        badge.setText(f'{prefix} · {MODEL_NAMES.get(model, model)} · {DEVICE_NAMES.get(device, device)}')
+        badge.show()
 
     def busy_controls(self):
         return [self.open_audio, self.transcribe_btn, self.names_btn, self.expressions_btn, self.settings_btn,
@@ -922,6 +962,9 @@ class MainWindow(QMainWindow):
     def launch(self, action, result_handler):
         if self.worker:
             return
+        self._completed_job = None
+        for badge in self.execution_labels.values():
+            badge.hide()
         context={
             "operation": result_handler.__name__, "engine": self.preferences.engine,
             "language": self.preferences.language, "expressions": self.preferences.expressions,
@@ -941,6 +984,7 @@ class MainWindow(QMainWindow):
         self.worker.status.connect(self.status.setText)
         self.worker.progress.connect(self.job_panel.progress)
         self.worker.speaker_progress.connect(self.job_panel.speaker_progress)
+        self.worker.execution.connect(self.show_execution)
         self.worker.partial.connect(self.apply_partial)
         self.worker.result.connect(result_handler)
         self.worker.error.connect(self.analysis_error)
@@ -985,6 +1029,9 @@ class MainWindow(QMainWindow):
         self.workspace.mark(data=True)
         self.workspace.save_now(checkpoint=True)
         self.workspace.update_controls()
+        if self._completed_job:
+            self.job_completed.emit(self._completed_job)
+            self._completed_job = None
 
     def analysis_error(self, message):
         if self.doc and self.job_panel.kind!='speakers':
