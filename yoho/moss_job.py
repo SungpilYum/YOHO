@@ -195,6 +195,7 @@ def transcribe_moss(audio, language, count, hotwords, status, progress, cancel, 
         status(f'메모리에 맞춰 녹음을 {len(windows)}개 구간으로 처리합니다.')
     partial(doc)
     index = len(data['completed'])
+    saved_draft = None
     while index < len(windows):
         check_cancel(cancel)
         start, end = windows[index]
@@ -209,14 +210,16 @@ def transcribe_moss(audio, language, count, hotwords, status, progress, cancel, 
             return parts
 
         def save_draft(raw):
+            nonlocal saved_draft
             parts = parse(raw)
             if not parts or language == 'ko' and looks_like_english_only(parts):
                 return
             staged = merge_window(parts, doc.segments, start, settings['audio_sha256'], index)
             if staged:
                 until = max(row.end for row in staged)
-                partial(replace(doc, segments=[*doc.segments, *staged], resume_data={
-                    **data, 'draft_ids': [row.id for row in staged], 'until': until}))
+                saved_draft = replace(doc, segments=[*doc.segments, *staged], resume_data={
+                    **data, 'draft_ids': [row.id for row in staged], 'until': until})
+                partial(saved_draft)
 
         limit = generation_budget(len(chunk) / 16000)
         if limit < 512:
@@ -251,12 +254,14 @@ def transcribe_moss(audio, language, count, hotwords, status, progress, cancel, 
                 midpoint = (start + end) / 2
                 windows[index:index + 1] = [[start, midpoint], [midpoint, end]]
                 status(f'메모리 부족으로 남은 녹음을 더 작은 구간으로 처리합니다. 전체 {len(windows)}개 구간')
+                partial(saved_draft if saved_draft is not None else doc)
                 continue
         doc.segments.extend(merge_window(parts, doc.segments, start, settings['audio_sha256'], index))
         data['completed'].append(index)
         data['until'] = end
         doc.detected_speakers = len({row.speaker for row in doc.segments if re.fullmatch('[A-Z]+', row.speaker)})
         partial(doc)
+        saved_draft = None
         progress(min(99, round(end * 100 / duration)))
         index += 1
     doc.segments.sort(key=lambda row: row.start)

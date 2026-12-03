@@ -54,7 +54,7 @@ def test_compact_rows_and_background_completion(tmp_path, monkeypatch):
     window.close()
 
 
-def test_transcript_is_hidden_until_completion_or_opening_recovery(tmp_path, monkeypatch):
+def test_chunk_rings_and_restored_transcript_follow_the_work_state(tmp_path, monkeypatch):
     from threading import Event
     from types import SimpleNamespace
 
@@ -67,17 +67,45 @@ def test_transcript_is_hidden_until_completion_or_opening_recovery(tmp_path, mon
     pane.doc = Transcript('audio.wav', [Segment(0, 12, '저장된 문장', 'A')],
                           processing_state='transcribing', resume_data={'signature': {'format': 2}, 'until': 18})
     pane.workspace.path = tmp_path / 'job.yoho'
+    app.processEvents()
+    speaker_button = pane.names_btn.geometry()
     pane.job_panel.kind = 'convert'
     pane.worker = SimpleNamespace(cancel=Event())
     pane.update_transcript_view()
+    app.processEvents()
+    assert pane.status.isHidden() and pane.names_btn.isVisible()
+    assert pane.names_btn.width() == speaker_button.width()
+    assert pane.names_btn.geometry().right() == speaker_button.right()
     assert pane.table.isHidden() and pane.transcript_state.heading.text() == '전사 중'
     assert not pane.transcript_state.picture.pixmap().isNull()
+    state = pane.transcript_state
+    assert state.rings.isVisible() and state.rings.row.numbers == (None,)
+    snapshot = Transcript('audio.wav', [Segment(0, 55, '저장 중인 초안', 'A')],
+                          resume_data={'windows': [[i * 10, (i + 1) * 10] for i in range(6)],
+                                       'completed': [0, 1], 'until': 55})
+    pane.receive_transcription_snapshot(snapshot)
+    assert state.rings.row.numbers == tuple(range(6))
+    assert state.rings.row.completed == {0, 1} and state.rings.row.active == 2
+    assert state.detail.text() == '2/6 구간 완료'
+    assert pane.table.isHidden() and pane.doc.segments[0].text == '저장된 문장'
     pane.worker = None
     pane.doc.processing_state = 'cancelled'
+    pane.doc.resume_data.update(snapshot.resume_data)
     pane.update_transcript_view()
-    assert pane.transcript_state.heading.text() == '복구된 축어록'
-    assert pane.transcript_state.detail.text() == '저장된 구간 00:12'
-    pane.open_recovery()
-    assert pane.table.isVisible()
+    assert pane.table.isVisible() and pane.resume_strip.isVisible() and state.isHidden()
+    assert pane.resume_strip.detail.text().startswith('00:00:20까지 저장됨')
+    pane.worker = SimpleNamespace(cancel=Event())
+    pane.resuming_transcription = True
+    pane.resume_first_window = 2
+    pane.receive_transcription_snapshot(snapshot)
+    assert pane.table.isVisible() and pane.resume_strip.heading.text() == '이어서 전사 중'
+    assert pane.resume_strip.rings.row.numbers == (2, 3, 4, 5)
+    assert pane.resume_strip.detail.text() == '전체 2/6 구간 완료'
+    snapshot.resume_data['completed'] = [0, 1, 2]
+    pane.receive_transcription_snapshot(snapshot)
+    assert pane.resume_strip.rings.row.completed == {0, 1, 2}
+    assert pane.resume_strip.rings.row.active == 3
+    assert pane.doc.segments[0].text == '저장된 문장'
+    pane.worker = None
     pane.workspace.path = None
     window.close()

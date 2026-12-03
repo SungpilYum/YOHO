@@ -67,11 +67,21 @@ def test_oom_resplits_with_only_moss_and_committable_windows(job_fixture, monkey
 
     lengths = []
     snapshots = []
+    replanned = {}
+
+    def capture(doc):
+        data = doc.resume_data
+        snapshots.append((list(data['completed']), can_continue(data)))
+        count = len(data['windows'])
+        if count > 1 and not data['completed']:
+            replanned.setdefault(count, bool(data.get('draft_ids')))
 
     def decode(_model, _tokenizer, _processor, samples, _prompt, _cancel, _limit, draft, *_):
         seconds = len(samples) / 16000
         lengths.append(seconds)
         if len(lengths) == 1:
+            draft('[0][S01]여기까지 먼저 저장한 말입니다[5]')
+        if len(lengths) <= 2:
             raise MemoryError('test allocation')
         raw = f'[0][S01]여기까지 첫 사람의 말입니다[5][5][S02]이어지는 대화입니다[{seconds}]'
         draft(raw)
@@ -79,11 +89,10 @@ def test_oom_resplits_with_only_moss_and_committable_windows(job_fixture, monkey
 
     monkeypatch.setattr(moss_job, 'decode_torch', decode)
     doc = transcribe_moss(job_fixture, 'ko', 2, '', lambda _: None, lambda _: None, Event(),
-                         lambda value: snapshots.append((list(value.resume_data['completed']),
-                                                         can_continue(value.resume_data))),
-                         None, lambda *_: None, lambda *_: None, 'moss', 'stable')
-    assert lengths == [64, 32, 40]
-    assert doc.resume_data['complete'] and doc.resume_data['completed'] == [0, 1]
+                         capture, None, lambda *_: None, lambda *_: None, 'moss', 'stable')
+    assert lengths == [64, 32, 16, 20, 40]
+    assert replanned == {2: True, 3: True}
+    assert doc.resume_data['complete'] and doc.resume_data['completed'] == [0, 1, 2]
     assert ([0], True) in snapshots and len({part.id for part in doc.segments}) == len(doc.segments)
     assert doc.diarization_model == 'MOSS'
 
@@ -99,3 +108,30 @@ def test_incomplete_whole_recording_is_saved_as_draft(job_fixture, monkeypatch):
     latest = snapshots[-1]
     assert latest.segments[0].text == '완료된 대사입니다' and latest.resume_data['until'] == 4
     assert not latest.resume_data['completed'] and not can_continue(latest.resume_data)
+
+
+def test_completed_checkpoint_beats_farther_draft_and_keeps_user_corrections(tmp_path):
+    from yoho.domain import Transcript
+    from yoho.resume import recover_progress
+    from yoho.revisions import edit
+    from yoho.workspace import AudioIdentity, encode_document
+
+    audio_hash = 'a' * 64
+    signature = {'format': 2, 'engine': 'moss', 'audio_sha256': audio_hash}
+    old = Segment(0, 6, '처음 생성된 대사', 'A', id='shared')
+    edit(old, 'speaker', 'B')
+    edit(old, 'text', '사용자 교정')
+    draft = Segment(12, 20, '다시 나올 대사', 'B', id='unmatched')
+    edit(draft, 'text', '초안에 남긴 사용자 교정')
+    saved = Transcript('audio.wav', [old, draft], resume_data={
+        'signature': signature, 'windows': [[0, 30]], 'completed': [], 'until': 20,
+        'draft_ids': ['shared', 'unmatched']})
+    checkpoint = Transcript('audio.wav', [Segment(0, 6, '다시 생성된 대사', 'A', id='shared')],
+        resume_data={'signature': signature, 'windows': [[0, 10], [10, 30]], 'completed': [0], 'until': 10})
+    path = tmp_path / 'work.yoho'
+    path.with_suffix('.yoho.progress.json').write_text(encode_document(checkpoint), encoding='utf-8')
+
+    restored = recover_progress(saved, path, AudioIdentity(audio_hash, 0, 0, 0))
+    assert can_continue(restored.resume_data) and restored.resume_data['until'] == 10
+    assert restored.segments[0].text == '사용자 교정' and restored.segments[0].speaker == 'B'
+    assert restored.segments[1].text == '초안에 남긴 사용자 교정' and restored.segments[1].revision_unmatched

@@ -160,6 +160,12 @@ class WorkspaceStore:
                 raise ValueError('작업의 녹음 식별 정보가 올바르지 않습니다.')
             return meta
 
+    def set_title(self, path, title):
+        with self._connect(path, True) as db:
+            self._validate(db)
+            db.execute("INSERT OR REPLACE INTO meta VALUES('title',?)",
+                       (json.dumps(title, ensure_ascii=False),))
+
     def list(self, identity):
         result=[]
         for path in (self.root/identity.digest).glob('*.yoho'):

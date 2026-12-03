@@ -52,7 +52,7 @@ class WorkspaceController(QObject):
         self.history_button=QPushButton('작업 목록');self.history_button.setIconSize(QSize(12,8));self.history_button.clicked.connect(self.toggle_history);header.addWidget(self.history_button)
         self.save_button=QPushButton('작업 저장');self.save_button.clicked.connect(self.manual_save);header.addWidget(self.save_button)
         self.save_button.setObjectName('secondaryButton')
-        self.resume_button=QPushButton('이어서 작업');self.resume_button.clicked.connect(self.resume_selected);header.addWidget(self.resume_button)
+        self.resume_button=QPushButton('이전 작업 열기');self.resume_button.clicked.connect(self.resume_selected);header.addWidget(self.resume_button)
         self.resume_button.setObjectName('primaryButton')
         self.new_button=QPushButton('새 작업');self.new_button.clicked.connect(self.new_work);header.addWidget(self.new_button)
         self.new_button.setVisible(not window.light)
@@ -266,7 +266,7 @@ class WorkspaceController(QObject):
             self.window.compact_header(True)
             self.blank.show()
             self.window.status.setText('같은 녹음의 이전 작업을 선택하세요.' if self.window.light else
-                '같은 녹음의 이전 작업을 찾았습니다. 이어서 작업하거나 새 작업을 시작하세요.')
+                '같은 녹음의 이전 작업을 찾았습니다. 이전 작업을 열거나 새 작업을 만들 수 있습니다.')
         self.update_controls()
 
     def lock_work(self, path):

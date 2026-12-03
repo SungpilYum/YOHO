@@ -3,6 +3,7 @@ from pathlib import Path
 from uuid import uuid4
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -21,25 +22,38 @@ def wait(app,predicate,timeout=15):
 
 
 def make_window(root):
-    from .app import MainWindow
-    window=MainWindow(preferences=Preferences(),workspace_root=root)
-    window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen,True)
-    window.audio_output.setVolume(0)
-    window.errors=[];window.show_error=window.errors.append
-    window.show()
-    return window
+    from .workbench import Workbench
+    shell=Workbench(preferences=Preferences(),workspace_root=root)
+    shell.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen,True)
+    shell.show()
+    return shell
+
+
+def open_audio(shell, audio):
+    assert shell.load_path(audio)
+    pane=shell.active
+    pane.audio_output.setVolume(0)
+    pane.errors=[];pane.show_error=pane.errors.append
+    return pane
 
 
 def crash_child(audio,root,ready):
-    """Exit without closeEvent/destructors, after a real timed autosave."""
+    """Wait for the parent to terminate the app after a timed autosave."""
     try:
         app=QApplication.instance() or QApplication([])
-        window=make_window(root)
-        assert window.load_path(audio)
+        shell=make_window(root)
+        window=open_audio(shell,audio)
         wait(app,lambda:not window.workspace.pending)
         assert window.workspace.path is not None and not window.errors,window.errors
+        wait(app,lambda:window.player.duration()>6000)
+        from .resume import signature
+        duration=window.player.duration()/1000
+        boundaries=[0,3,6,*[6+(duration-6)*index/4 for index in range(1,5)]]
         doc=Transcript(str(audio.resolve()),[Segment(0,3,'첫 원문','A'),Segment(3,6,'둘째 원문','B')],
-            speaker_mode='fixed',requested_speakers=2,detected_speakers=2,processing_state='transcribing',model='workspace-check fixture')
+            speaker_mode='fixed',requested_speakers=2,detected_speakers=2,processing_state='transcribing',
+            model='workspace-check fixture',resume_data={
+                'signature':signature(audio,'moss','en',2,'',memory_policy='stable'),
+                'windows':list(zip(boundaries,boundaries[1:])), 'completed':[0,1], 'until':6, 'duration':duration})
         window.apply_partial(doc)
         window.table.item(0,3).setText('확정한 사용자 수정')
         window.table.item(0,4).setText('(사용자 관찰)')
@@ -56,7 +70,7 @@ def crash_child(audio,root,ready):
         wait(app,saved)
         atomic_write(ready,json.dumps({'path':str(window.workspace.path),'segment_id':doc.segments[1].id,
             'digest':window.workspace.identity.digest,'pid':os.getpid()}))
-        os._exit(29)
+        sys.exit(app.exec())
     except Exception:
         atomic_write(ready,json.dumps({'error':traceback.format_exc()}))
         os._exit(30)
@@ -74,16 +88,25 @@ def exercise(audio,report):
         startup=subprocess.STARTUPINFO();startup.dwFlags|=subprocess.STARTF_USESHOWWINDOW
         startup.wShowWindow=0;kwargs['startupinfo']=startup
     process=subprocess.Popen(command,**kwargs)
-    window=None
+    shell=window=None
     try:
-        wait(app,lambda:process.poll() is not None,45)
+        wait(app,lambda:ready.exists() or process.poll() is not None,45)
         info=json.loads(ready.read_text(encoding='utf-8'))
-        assert process.returncode==29,info
+        assert process.poll() is None and 'error' not in info,info
+        if process.pid == info['pid']:
+            process.kill()
+        elif sys.platform == 'win32':
+            subprocess.run(['taskkill', '/F', '/PID', str(info['pid'])], check=True,
+                           capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+        else:
+            os.kill(info['pid'], signal.SIGKILL)
+        forced_exit_code=process.wait(timeout=10)
+        assert forced_exit_code != 0
         renamed=root/('renamed'+audio.suffix)
         with audio.open('rb') as source,renamed.open('wb') as target:
             while data:=source.read(4*1024*1024):target.write(data)
-        window=make_window(root)
-        assert window.load_path(renamed)
+        shell=make_window(root)
+        window=open_audio(shell,renamed)
         wait(app,lambda:not window.workspace.pending)
         assert window.workspace.list.count()==1 and window.workspace.path is None
         window.workspace.resume_button.click()
@@ -97,6 +120,10 @@ def exercise(audio,report):
         assert window.doc.segments[0].speaker=='B' and window.doc.segments[0].speaker_edited
         assert window.doc.segments[0].expression=='(사용자 관찰)' and window.doc.speaker_names['B']=='내담자'
         assert window.doc.processing_state=='cancelled' and window.worker is None
+        assert window.table.isVisible() and window.table.item(0,2).text()=='B · 내담자'
+        assert window.table.item(0,3).text()=='확정한 사용자 수정'
+        assert window.resume_strip.isVisible() and window.resume_strip.resume.isEnabled()
+        assert '00:00:06까지 저장됨' in window.resume_strip.detail.text()
         wait(app,lambda:window.player.position()==3200)
         assert window.player.playbackState()!=window.player.PlaybackState.PlayingState
         previous=window.workspace.path
@@ -106,16 +133,18 @@ def exercise(audio,report):
         assert window.workspace.resume_path(previous)
         wait(app,lambda:not window.workspace.suspended and window.table.itemDelegate().active_editor is not None)
         assert window.table.itemDelegate().active_editor.text()=='Enter 전 입력 중인 초안'
-        result={'ok':True,'forced_exit_code':29,'exact_bytes_after_rename':True,'work_history':2,
+        result={'ok':True,'forced_app_exit':True,'forced_exit_code':forced_exit_code,
+            'exact_bytes_after_rename':True,'work_history':2,
             'draft_and_cursor_restored':True,'cell_restored':True,'edits_and_markers_restored':True,
             'playback_restored_without_autoplay':True,'interrupted_analysis_not_restarted':True,
+            'recovered_transcript_visible':True,'saved_speakers_visible':True,'resume_button_visible':True,
             'workspace_root':str(root)}
         return result
     finally:
         if process.poll() is None:process.kill();process.wait(timeout=5)
         if window is not None:
             window.table.itemDelegate().commit_active()
-            window.close()
+            shell.close()
 
 
 def run(audio,report):

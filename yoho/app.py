@@ -510,6 +510,10 @@ class MainWindow(QMainWindow):
                 return
             self.refresh_table()
 
+    def receive_transcription_snapshot(self, incoming):
+        if self.show_transcription_updates:
+            self.apply_partial(incoming)
+
     def apply_partial(self, incoming):
         """Merge worker snapshots by immutable ID, preserving GUI edits and playback."""
         from copy import deepcopy
@@ -1004,7 +1008,9 @@ class MainWindow(QMainWindow):
         self.worker.progress.connect(self.job_panel.progress)
         self.worker.speaker_progress.connect(self.job_panel.speaker_progress)
         self.worker.execution.connect(self.show_execution)
-        if self.show_transcription_updates or result_handler.__name__ != 'transcribed':
+        if result_handler.__name__ == 'transcribed':
+            self.worker.partial.connect(self.receive_transcription_snapshot)
+        else:
             self.worker.partial.connect(self.apply_partial)
         self.worker.result.connect(result_handler)
         self.worker.error.connect(self.analysis_error)

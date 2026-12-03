@@ -2,8 +2,7 @@
 import os
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 from pathlib import Path
-from copy import deepcopy
-import argparse,json,sys,time
+import json,time
 
 
 
@@ -15,8 +14,9 @@ def exercise(audio, report):
     from yoho.domain import Transcript
     from yoho.preferences import Preferences
     from yoho.workspace import fingerprint
-    from yoho.resume import recover_progress
     from yoho.transcription_process import TranscriptionWorker
+    from yoho.workbench import Workbench
+    from yoho.workspace_check import wait
     app=QApplication([]);root=report.parent/('.process-check-'+report.stem)
     w=MainWindow(preferences=Preferences(),workspace_root=root)
     w.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen,True)
@@ -28,20 +28,17 @@ def exercise(audio, report):
     base=dict(audio=str(audio.resolve()),key=key,language='en',num_speakers=2,hotwords='',expressions=False,
               memory_policy='stable',window_limit=32)
     errors=[];seen=[];edited_id=None
-    phases=[];resumed_progress=None
-    def execute(resume=None,kill=False):
-        nonlocal resumed_progress
-        worker=TranscriptionWorker({**base,'resume':resume},path,w)
+    phases=[]
+    def interrupt_first_run():
+        worker=TranscriptionWorker(base,path,w)
         w.job_panel.start('convert')
-        if resume is not None:
-            resumed_progress=w.progress.value()
         def speaker_progress(stage,value):
             w.job_panel.speaker_progress(stage,value)
             phases.append([stage,value,w.progress.value(),w.speaker_meter.value()])
         def partial(doc):
             nonlocal edited_id
             w.apply_partial(doc);seen.append(len(doc.segments))
-            if kill and edited_id is None and doc.segments and doc.resume_data.get('completed'):
+            if edited_id is None and doc.segments and doc.resume_data.get('completed'):
                 edited_id=doc.segments[0].id
                 w.table.item(0,3).setText('사용자가 이미 고친 대화')
                 assert w.workspace.flush()
@@ -52,14 +49,38 @@ def exercise(audio, report):
         while worker.isRunning() and time.monotonic()<deadline:app.processEvents();time.sleep(.02)
         if worker.isRunning():worker.process.terminate();worker.wait(5000);raise TimeoutError('ASR timeout')
         worker.wait();app.processEvents();w.job_panel.finish()
-    execute(kill=True)
+    interrupt_first_run()
     assert errors and edited_id and path.exists()
-    saved=w.workspace.store.load(w.workspace.path)[0]
-    w.doc=recover_progress(saved,w.workspace.path,w.workspace.identity)
-    w.set_doc();before=w.doc.resume_data['completed'][:]
-    errors.clear();execute(deepcopy(w.doc))
-    assert not errors and w.doc.resume_data['complete']
-    assert resumed_progress and w.progress.value() == w.speaker_meter.value() == 100
+    work_path = w.workspace.path
+    original_speaker = w.doc.segments[0].speaker
+    assert w.close()
+
+    shell = Workbench(preferences=Preferences(engine=key, language='en'), workspace_root=root)
+    shell.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+    shell.show()
+    assert shell.load_path(audio)
+    w = shell.active
+    w.audio_output.setVolume(0)
+    errors.clear()
+    w.show_error = errors.append
+    wait(app, lambda: not w.workspace.pending)
+    w.workspace.resume_button.click()
+    wait(app, lambda: w.workspace.path == work_path and not w.workspace.suspended)
+    before = w.doc.resume_data['completed'][:]
+    original = next(segment for segment in w.doc.segments if segment.id == edited_id)
+    assert original.text == '사용자가 이미 고친 대화' and original.speaker == original_speaker
+    assert w.table.isVisible() and w.resume_strip.resume.isEnabled() and w.worker is None
+    saved_rows = w.table.rowCount()
+    total = len(w.doc.resume_data['windows'])
+    remaining = tuple(range(len(before), total))
+    assert 0 < len(before) < total
+    w.resume_strip.resume.click()
+    assert w.worker is not None and w.table.isVisible() and w.table.rowCount() == saved_rows
+    assert w.resume_strip.heading.text() == '이어서 전사 중'
+    assert w.resume_strip.rings.row.numbers == remaining
+    assert w.resume_strip.detail.text() == f'전체 {len(before)}/{total} 구간 완료'
+    wait(app, lambda: w.worker is None, timeout=240)
+    assert not errors and w.doc.resume_data['complete'] and w.resume_strip.isHidden()
     assert not phases
     assert '예상' not in w.timing_caption.text()
     corrected=next(s for s in w.doc.segments if s.id==edited_id)
@@ -88,8 +109,11 @@ def exercise(audio, report):
     result={'ok':True,'forced_process_exit':True,'gui_survived':True,'user_edit_preserved':True,
         'ai_alternative_preserved':True,'before_windows':before,'after_windows':w.doc.resume_data['completed'],
         'sequential_rows':seen,'no_duplicate_ids':True,'explicit_revision_single_click':True,
-        'ai_base_edit_replaces_user':True,'resumed_progress':resumed_progress,'speaker_phases':phases}
-    w.close();report.write_text(json.dumps(result,indent=2),encoding='utf-8')
+        'ai_base_edit_replaces_user':True,'speaker_phases':phases,
+        'recovered_transcript_visible':True,'saved_speakers_visible':True,
+        'resumed_with_remaining_rings':True,'shown_window_numbers':[index+1 for index in remaining]}
+    assert shell.close()
+    report.write_text(json.dumps(result,indent=2),encoding='utf-8')
 
 
 

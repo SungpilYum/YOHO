@@ -15,14 +15,15 @@ from PySide6.QtWidgets import (
 
 from .workbench_actions import LibraryActions
 from .workbench_management import ClientCatalog, LibraryStore
-from .workbench_navigation import ROLE, ThemeSwitch, TrashTarget, WorkTree
+from .workbench_navigation import EditableTitle, ROLE, ThemeSwitch, TrashTarget, WorkTree
 from .workbench_theme import FONT_FAMILY, PALETTES, STYLES, ControlArt, SpeakerStepper, brand_logo, icon, register_fonts, spinning_icon
 from .app import AUDIO_EXTENSIONS, MainWindow, supported_file
 from .dialogs import SettingsDialog
 from .preferences import Preferences
+from .progress import clock_text, completed_ranges, completed_window_indices
 from .revisions import visible_revision
 from .theme import TranscriptDelegate, apply_theme
-from .transcription_state import TranscriptionState
+from .transcription_state import ResumeStrip, TranscriptionState
 from .waveform import WaveformSlider
 from .workspace import AudioIdentity, WorkspaceStore
 from .workspace_io import WorkspaceLookup
@@ -176,12 +177,17 @@ class WorkPane(MainWindow):
         self.connected = False
         self.initial_source = None
         self.saved_tab_view = None
-        self.open_recovery_path = None
+        self.transcription_progress = {}
+        self.resume_first_window = 0
+        self.resuming_transcription = False
+        self.transcription_note = ''
         self.legacy_panel = self.takeCentralWidget()
         self.legacy_panel.setParent(self)
         self.legacy_panel.hide()
         self.setCentralWidget(self.build_editor())
         self.workspace.controls_changed.connect(self.update_transcription_tools)
+        self.workspace.controls_changed.connect(self.title_editor.refresh)
+        self.workspace.controls_changed.connect(self.update_transcript_view)
         for action in self.actions():
             if action.shortcut() == QKeySequence("Ctrl+O"):
                 self.removeAction(action)
@@ -263,12 +269,17 @@ class WorkPane(MainWindow):
         return bool(self.doc and can_continue(self.doc.resume_data))
 
     def launch(self, action, result_handler):
-        if self.light or self.shell.transcription_blocked(self):
+        if self.light or self.worker or self.shell.transcription_blocked(self):
             return
+        if result_handler.__name__ == 'transcribed':
+            saved = self._next_transcription_config.get('resume')
+            self.resuming_transcription = saved is not None
+            self.transcription_progress = saved.resume_data if saved is not None else {}
+            self.resume_first_window = len(completed_window_indices(self.transcription_progress))
+            self.transcription_note = ''
         super().launch(action, result_handler)
         if self.worker and self.job_panel.kind == 'convert':
-            self.open_recovery_path = None
-            self.worker.status.connect(self.update_transcript_view)
+            self.worker.status.connect(self.update_transcription_note)
         self.update_editor_header()
         self.shell.job_changed()
 
@@ -299,6 +310,7 @@ class WorkPane(MainWindow):
         self.editor_drop.update_icon(self.colors)
         self.seek.set_colors(self.colors["wave_played"], self.colors["wave_remaining"])
         self.back_button.setIcon(QIcon(self.shell.control_icons["back"]))
+        self.title_editor.pencil.setIcon(QIcon(self.shell.control_icons['pencil']))
         if not self.light:
             self.speaker_stepper.set_icons(self.shell.control_icons)
         self.table.viewport().update()
@@ -326,11 +338,15 @@ class WorkPane(MainWindow):
         self.back_button.setIconSize(QSize(14, 14))
         heading.addWidget(self.back_button)
         self.editor_heading = label("축어록", "previewPageTitle")
-        heading.addWidget(self.editor_heading, 1)
+        self.title_editor = EditableTitle(self)
+        self.title_editor.pencil.setIcon(QIcon(self.shell.control_icons['pencil']))
+        heading.addWidget(self.title_editor, 1)
         tag = button("내담자·회기", self.edit_work_details)
         heading.addWidget(tag)
         self.details_button = tag
         self.workspace.save_button.setObjectName("previewPrimary")
+        self.workspace.save_button.clicked.disconnect(self.workspace.manual_save)
+        self.workspace.save_button.clicked.connect(self.save_work)
         heading.addWidget(self.workspace.save_button)
         heading.addWidget(self.export_btn)
         self.transcription_tools = None
@@ -376,8 +392,10 @@ class WorkPane(MainWindow):
         self.progress_box.hide()
         status_row = QHBoxLayout()
         status_row.addWidget(self.status, 1)
-        status_row.addWidget(self.names_btn)
+        status_row.addWidget(self.names_btn, 0, Qt.AlignmentFlag.AlignRight)
         layout.addLayout(status_row)
+        self.resume_strip = ResumeStrip(self.resume_transcription, self.cancel_work)
+        layout.addWidget(self.resume_strip)
         layout.addWidget(self.correction_legend)
         self.table.setItemDelegate(PreviewDelegate(self))
         self.table.set_frame_radius(12)
@@ -385,34 +403,66 @@ class WorkPane(MainWindow):
             self.table.setColumnWidth(column, width)
         self.transcript_view = QStackedWidget()
         self.transcript_view.addWidget(self.table)
-        self.transcript_state = TranscriptionState(self.cancel_work, self.open_recovery,
-                                                    lambda: self.shell.show_page('clients'))
+        self.transcript_state = TranscriptionState(self.cancel_work)
         self.transcript_view.addWidget(self.transcript_state)
         layout.addWidget(self.transcript_view, 1)
         return page
 
-    def open_recovery(self):
-        self.open_recovery_path = self.workspace.path
+    def receive_transcription_snapshot(self, snapshot):
+        self.transcription_progress = snapshot.resume_data
         self.update_transcript_view()
 
-    def update_transcript_view(self, note=''):
+    def update_transcription_note(self, note):
+        if note.startswith(('메모리에 맞춰', '메모리 부족으로')):
+            self.transcription_note = note
+            self.update_transcript_view()
+
+    def update_transcript_view(self):
         if not hasattr(self, 'transcript_view'):
             return
         converting = self.worker is not None and self.job_panel.kind == 'convert'
+        resuming = converting and self.resuming_transcription
+        stopping = converting and not self.cancel_btn.isEnabled()
         data = self.doc.resume_data if self.doc else {}
-        recovered = bool(not self.worker and self.doc and self.doc.segments
-                         and self.doc.processing_state in ('cancelled', 'error') and data.get('signature')
-                         and not data.get('complete') and self.workspace.path != self.open_recovery_path)
-        if converting or recovered:
-            until = max((row.end for row in self.doc.segments if not row.revision_unmatched), default=0) if recovered else 0
-            self.transcript_state.update_state(recovered, self.preferences.theme,
-                self.preferences.layout_density == 'compact', until=until,
-                stopping=converting and not self.cancel_btn.isEnabled(),
-                note=note if note.startswith(('메모리에 맞춰', '메모리 부족으로')) else '')
-        self.transcript_view.setCurrentIndex(int(converting or recovered))
-        self.correction_legend.setVisible(not converting and not recovered)
+        recovered = bool(self.workspace.path and self.doc and not self.worker and not data.get('complete')
+                         and self.doc.processing_state in ('cancelled', 'error'))
+        if resuming:
+            self.resume_strip.show_running(self.transcription_progress, self.preferences.theme,
+                                           self.resume_first_window, stopping=stopping,
+                                           note=self.transcription_note)
+        elif recovered:
+            self.show_recovered_transcript(data)
+        else:
+            self.resume_strip.hide()
+        illustrated = converting and not resuming
+        if illustrated:
+            self.transcript_state.update_state(self.preferences.theme, self.preferences.layout_density == 'compact',
+                                               self.transcription_progress, stopping=stopping,
+                                               note=self.transcription_note)
+        self.transcript_view.setCurrentIndex(int(illustrated))
+        self.correction_legend.setVisible(not illustrated)
         self.status.setVisible(not converting)
         self.progress_box.setVisible(self.worker is not None and not converting)
+
+    def show_recovered_transcript(self, data):
+        resumable = not self.light and self.can_resume_audio()
+        if resumable:
+            until = max((end for _, end in completed_ranges(self.doc)), default=0)
+            detail = f'{clock_text(until)}까지 저장됨'
+            if data.get('draft_ids'):
+                detail += ' · 처리 중이던 구간은 다시 전사합니다'
+            if not self.connected:
+                detail += ' · 원본 오디오를 연결하세요'
+            elif self.other_job_running():
+                detail += ' · 다른 작업 전사 중'
+            heading = '이어서 작업할 수 있어요'
+        elif self.doc.segments:
+            heading = '저장된 축어록 복원됨'
+            detail = '전사를 계속하려면 처음부터 다시 시작해야 합니다' if not self.light else '저장된 대사와 수정 내용을 편집할 수 있습니다'
+        else:
+            heading = '전사가 중단됐어요'
+            detail = '저장된 대사가 없습니다'
+        self.resume_strip.show_saved(heading, detail, resumable=resumable, enabled=resumable and self.can_process_audio())
 
     def build_transcription_tools(self):
         self.transcription_tools = QPushButton("전사 도구")
@@ -538,6 +588,7 @@ class WorkPane(MainWindow):
         meta = self.workspace.items.get(str(self.workspace.path), {})
         title = self.shell.title_for(self.workspace.path, meta) if self.workspace.path else (Path(self.doc.audio_path).stem if self.doc else "축어록")
         self.editor_heading.setText(title)
+        self.title_editor.refresh()
         name = self.shell.client_name(self.workspace.path)
         session = self.shell.catalog.session(self.workspace.path, meta)
         self.details_button.setText(f"{name} · {session}회기" if name and session else name or "내담자·회기")
@@ -685,6 +736,11 @@ class WorkPane(MainWindow):
         if self.workspace.path is None:
             return super().export_dialog()
         return self.shell.export_library([self.workspace.path])
+
+    def save_work(self):
+        if self.title_editor.edit_path is not None and not self.title_editor.save():
+            return False
+        return super().save_work()
 
     def on_workspace_saved(self, _):
         self.update_editor_header()
@@ -989,7 +1045,7 @@ class Workbench(QMainWindow, LibraryActions):
 
     @staticmethod
     def title_for(path, meta):
-        return meta.get("preview_title") or Path(meta.get("audio_name", path.name)).stem
+        return meta.get('title', meta.get('preview_title')) or Path(meta.get('audio_name', path.name)).stem
 
     def client_name(self, path):
         if path is None:
@@ -1276,7 +1332,7 @@ class Workbench(QMainWindow, LibraryActions):
             css += ('QPushButton {padding:3px 8px;min-height:18px;} '
                     'QPushButton#nav {padding-left:8px;} QTabBar::tab {padding:4px 7px;} '
                     'QComboBox {padding:3px 23px 3px 7px;} QHeaderView::section {padding:5px 6px;} '
-                    'QLabel#previewPageTitle {font-size:19px;}')
+                    'QLabel#previewPageTitle,QLineEdit#transcriptTitleInput {font-size:19px;}')
         QApplication.instance().setStyleSheet(css)
         self.home_drop.update_icon(self.colors)
         self.trash_target.update_icon(self.colors)

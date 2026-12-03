@@ -123,6 +123,9 @@ def verify(image):
                 data = json.loads(report.read_text(encoding='utf-8'))
                 if not data.get('ok'):
                     raise RuntimeError(filename + ': ' + data.get('traceback', str(data)))
+                if mode == '--workspace-smoke':
+                    assert data['forced_app_exit'] and data['recovered_transcript_visible']
+                    assert data['saved_speakers_visible'] and data['resume_button_visible']
                 print(filename, json.dumps(data, ensure_ascii=False), flush=True)
             env.update(YOHO_DEVICE='auto', YOHO_RESIDENT_ENGINE='moss-mlx',
                        YOHO_RESIDENT_EXPECT_DEVICE='mlx', YOHO_RESIDENT_CHECK_SWITCH='1')
@@ -142,7 +145,7 @@ def verify(image):
                 env={**env, 'YOHO_RELEASE_SMOKE_ENGINE': 'moss-mlx', 'YOHO_SPEAKER_PROVIDER': 'coreml',
                      'YOHO_VALIDATION_OFFLINE': '1'})
             resume = json.loads(report.read_text(encoding='utf-8'))
-            if not resume.get('ok') or not resume.get('user_edit_preserved'):
+            if not resume.get('ok') or not resume.get('user_edit_preserved') or not resume.get('resumed_with_remaining_rings'):
                 raise RuntimeError('Frozen Apple GPU MOSS resume failed: ' + str(resume))
             whisper = reports / 'whisper-transcript-only.json'
             run([executable, '--benchmark-moss', sample.resolve(), whisper, '--model', 'turbo',
@@ -183,6 +186,7 @@ def verify(image):
                 'frozen_mps': 'passed' if mps_available else 'unavailable_on_runner',
                 'frozen_mlx': 'passed', 'model_switch_prepared': True,
                 'frozen_mlx_resume': 'passed', 'faster_whisper_transcript_only': True,
+                'forced_app_recovery': 'passed',
                 'whisper_metal': os.environ.get('YOHO_MAC_WHISPER_METAL') == '1',
             }, indent=2), encoding='utf-8')
         finally:

@@ -4,14 +4,15 @@ import math
 import sys
 from datetime import datetime
 from pathlib import Path
+from sqlite3 import Error as SQLiteError
 
 from PySide6.QtCore import (
-    QMimeData, QPointF, QPropertyAnimation, QRectF, QSize, Qt, Property, Signal,
+    QEvent, QMimeData, QPointF, QPropertyAnimation, QRectF, QSize, Qt, Property, Signal,
 )
 from PySide6.QtGui import QColor, QDrag, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QAbstractButton, QAbstractItemView, QFrame, QHeaderView, QHBoxLayout, QLabel, QLineEdit,
-    QTreeWidget, QTreeWidgetItem,
+    QSizePolicy, QStackedWidget, QToolButton, QTreeWidget, QTreeWidgetItem, QWidget,
 )
 
 from .workbench_theme import PALETTES, icon
@@ -171,6 +172,86 @@ class InlineNameEdit(QLineEdit):
             self.cancelled.emit()
             return
         super().keyPressEvent(event)
+
+
+class EditableTitle(QStackedWidget):
+    def __init__(self, pane):
+        super().__init__()
+        self.pane = pane
+        self.edit_path = None
+        self.heading = pane.editor_heading
+        self.heading.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+        self.heading.installEventFilter(self)
+        display = QWidget()
+        layout = QHBoxLayout(display)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(3)
+        layout.addWidget(self.heading)
+        self.pencil = QToolButton()
+        self.pencil.setObjectName('titlePencil')
+        self.pencil.setFixedSize(28, 28)
+        self.pencil.setIconSize(QSize(15, 15))
+        self.pencil.setToolTip('축어록 제목 변경')
+        self.pencil.setAccessibleName('축어록 제목 변경')
+        self.pencil.clicked.connect(self.begin)
+        layout.addWidget(self.pencil)
+        layout.addStretch()
+        self.addWidget(display)
+        self.input = InlineNameEdit()
+        self.input.setObjectName('transcriptTitleInput')
+        self.input.setAccessibleName('축어록 제목')
+        self.input.returnPressed.connect(self.save)
+        self.input.cancelled.connect(self.cancel)
+        self.addWidget(self.input)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.refresh()
+
+    def refresh(self):
+        path = self.pane.workspace.path
+        if self.edit_path is not None and self.edit_path != path:
+            self.cancel()
+        self.pencil.setEnabled(path is not None)
+        self.heading.setCursor(Qt.CursorShape.PointingHandCursor if path else Qt.CursorShape.ArrowCursor)
+        self.heading.setToolTip('더블클릭하여 제목 변경' if path else '')
+
+    def begin(self):
+        workspace = self.pane.workspace
+        if workspace.path is None:
+            return
+        self.edit_path = workspace.path
+        self.input.setText(self.heading.text())
+        self.input.setPlaceholderText(workspace.audio.stem if workspace.audio else '축어록')
+        self.setCurrentWidget(self.input)
+        self.input.setFocus()
+        self.input.selectAll()
+
+    def cancel(self):
+        self.edit_path = None
+        self.setCurrentIndex(0)
+
+    def save(self):
+        workspace = self.pane.workspace
+        if self.edit_path is None or self.edit_path != workspace.path:
+            self.cancel()
+            return False
+        title = self.input.text().strip()
+        try:
+            workspace.store.set_title(self.edit_path, title)
+        except (OSError, SQLiteError, ValueError) as error:
+            self.pane.show_error(str(error))
+            return False
+        workspace.items.setdefault(str(self.edit_path), {})['title'] = title
+        self.cancel()
+        self.pane.update_editor_header()
+        self.pane.shell.schedule_library_refresh()
+        return True
+
+    def eventFilter(self, receiver, event):
+        if (receiver is self.heading and event.type() == QEvent.Type.MouseButtonDblClick
+                and event.button() == Qt.MouseButton.LeftButton and self.pencil.isEnabled()):
+            self.begin()
+            return True
+        return super().eventFilter(receiver, event)
 
 
 class TrashTarget(QFrame):

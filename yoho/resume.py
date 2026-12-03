@@ -42,6 +42,16 @@ def prepare(doc, signature_value, resume):
     return doc
 
 
+def checkpoint_position(doc):
+    from .progress import completed_ranges, length
+
+    data = doc.resume_data
+    windows = data.get('windows') or ()
+    coverage = length(completed_ranges(doc)) if windows else 0
+    # A saved window is a restart point even when an older draft reached farther.
+    return bool(data.get('complete')), coverage, data.get('until', 0), len(doc.segments), len(windows)
+
+
 def recover_progress(doc,path,identity):
     from pathlib import Path
     from .workspace import decode_document
@@ -51,11 +61,10 @@ def recover_progress(doc,path,identity):
     except (OSError,ValueError,TypeError,KeyError):return doc
     signature_value=latest.resume_data.get('signature',{})
     if signature_value.get('audio_sha256')!=identity.digest:raise ValueError('전사 복구본과 음성이 다릅니다.')
-    if latest.resume_data.get('until',0)<doc.resume_data.get('until',0):return doc
     # An equally advanced GUI save has newer manual selections; don't replace it.
-    if (latest.resume_data.get('until',0)==doc.resume_data.get('until',0) and len(latest.segments)<=len(doc.segments)
-            and not (latest.resume_data.get('complete') and not doc.resume_data.get('complete'))):return doc
-    from .revisions import merge
+    if checkpoint_position(latest) <= checkpoint_position(doc):
+        return doc
+    from .revisions import FIELDS, merge, visible_revision
     id_map=doc.resume_data.get('revision_id_map',{})
     for segment in latest.segments:segment.id=id_map.get(segment.id,segment.id)
     if id_map:
@@ -65,6 +74,13 @@ def recover_progress(doc,path,identity):
     old={s.id:s for s in doc.segments}
     for segment in latest.segments:
         if segment.id in old:merge(segment,old[segment.id])
-    latest.segments.extend(s for s in doc.segments if s.revision_unmatched and s.id not in {p.id for p in latest.segments})
+    matched = {segment.id for segment in latest.segments}
+    for segment in doc.segments:
+        if segment.id not in matched and (segment.revision_unmatched or
+                any(visible_revision(segment, column) for column in FIELDS)):
+            retained = deepcopy(segment)
+            retained.revision_unmatched = True
+            latest.segments.append(retained)
+    latest.segments.sort(key=lambda segment: segment.start)
     latest.speaker_names.update(doc.speaker_names)
     return latest

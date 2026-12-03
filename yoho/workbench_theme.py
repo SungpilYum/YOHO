@@ -58,6 +58,7 @@ QFrame#managementFooter {background:$window;border-top:1px solid $line;}
 QToolButton#addClient {background:$selected;border-color:$line;color:$accent;font-size:20px;font-weight:700;}
 QToolButton#addClient:hover {background:$hover;border-color:$focus;}
 QLabel#previewPageTitle {font-size:29px;font-weight:700;}
+QLineEdit#transcriptTitleInput {font-size:25px;font-weight:700;padding:2px 7px;}
 QLabel#brandLogo {font-size:23px;font-weight:700;}
 QLabel#previewSection {font-size:18px;font-weight:700;}
 QLabel#dropTitle {font-size:21px;font-weight:700;}
@@ -91,6 +92,9 @@ QPushButton#nav:focus {border-color:$focus;}
 QPushButton#plain {background:transparent;border-color:transparent;}
 QPushButton#plain:hover {background:$hover;}
 QPushButton#plain:focus {border-color:$focus;}
+QToolButton#titlePencil {background:transparent;border:1px solid transparent;border-radius:8px;}
+QToolButton#titlePencil:hover {background:$hover;border-color:$line;}
+QToolButton#titlePencil:focus {border-color:$focus;}
 QPushButton#dropChoose {
     background:transparent;border-color:transparent;color:$muted;font-size:13px;font-weight:400;padding:3px 8px;
 }

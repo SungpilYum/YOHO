@@ -39,6 +39,46 @@ def activate(app, widget, item):
     QTest.keyClick(widget, Qt.Key.Key_Return)
     app.processEvents()
 
+def test_editor_title_is_saved_with_the_work(tmp_path, monkeypatch):
+    monkeypatch.setattr(PreviewPreferences, 'path', staticmethod(lambda: tmp_path / 'preferences.json'))
+    app, preview = make_preview(tmp_path)
+    try:
+        audio = tmp_path / 'source.wav'
+        sample_recording(audio, 620)
+        assert preview.load_path(audio)
+        pane = preview.active
+        wait(app, lambda: pane.workspace.path is not None)
+        path = pane.workspace.path
+        title = pane.title_editor
+
+        QTest.mouseDClick(pane.editor_heading, Qt.MouseButton.LeftButton)
+        assert title.input.isVisible() and title.input.text() == audio.stem
+        title.input.setText('첫 상담 기록')
+        QTest.keyClick(title.input, Qt.Key.Key_Return)
+        assert preview.store.inspect(path)['title'] == '첫 상담 기록'
+        assert pane.editor_heading.text() == preview.tabs.tabText(preview.tab_index(pane)) == '첫 상담 기록'
+
+        QTest.mouseDClick(pane.editor_heading, Qt.MouseButton.LeftButton)
+        title.input.setText('취소할 변경')
+        QTest.keyClick(title.input, Qt.Key.Key_Escape)
+        assert preview.store.inspect(path)['title'] == '첫 상담 기록'
+
+        QTest.mouseDClick(pane.editor_heading, Qt.MouseButton.LeftButton)
+        title.input.setText('두 번째 제목')
+        QTest.mouseClick(pane.workspace.save_button, Qt.MouseButton.LeftButton)
+        assert preview.close_tab(preview.tab_index(pane))
+        assert preview.open_saved(path)
+        assert preview.active.editor_heading.text() == '두 번째 제목'
+        assert preview.store.inspect(path)['audio_name'] == audio.name
+        preview.show_page('clients')
+        entries = {preview.unclassified_tree.topLevelItem(i).data(0, ROLE + 1):
+                   preview.unclassified_tree.topLevelItem(i).text(0)
+                   for i in range(preview.unclassified_tree.topLevelItemCount())}
+        assert entries.get(str(path)) == '두 번째 제목.yoho', entries
+    finally:
+        preview.close()
+
+
 def test_transcription_menu_follows_work_state(tmp_path, monkeypatch):
     monkeypatch.setattr(PreviewPreferences, "path", staticmethod(lambda: tmp_path / "preferences.json"))
     app, preview = make_preview(tmp_path)

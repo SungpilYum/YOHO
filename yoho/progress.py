@@ -15,10 +15,15 @@ def union(ranges):
 def length(ranges):return sum(b-a for a,b in union(ranges))
 
 
+def completed_window_indices(data):
+    total = len(data.get('windows') or ())
+    return {index for index in data.get('completed', ()) if type(index) is int and 0 <= index < total}
+
+
 def completed_ranges(doc):
     data=doc.resume_data;windows=data.get('windows')
     if windows:
-        return union(windows[i] for i in set(data.get('completed',[])) if type(i) is int and 0<=i<len(windows))
+        return union(windows[index] for index in completed_window_indices(data))
     if data.get('until',0)>0:return [[0,float(data['until'])]]
     return union((s.start,s.end) for s in doc.segments if not s.revision_unmatched)
 

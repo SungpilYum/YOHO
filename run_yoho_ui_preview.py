@@ -7,15 +7,13 @@ import wave
 from pathlib import Path
 
 from platformdirs import user_data_path
-from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QApplication, QDialog, QWidget
+from PySide6.QtWidgets import QApplication, QDialog
 
 from yoho.domain import Segment, Transcript
 from yoho.preferences import Preferences
 from yoho.revisions import edit
 from yoho.workbench import Workbench, WorkPane
 from yoho.workspace import encode_document, fingerprint
-from examples.rounded_controls import EditableTitle
 
 
 PREVIEW_ROOT = user_data_path("YOHO UI Preview", appauthor=False)
@@ -99,29 +97,6 @@ class PreviewWindow(Workbench):
 
 
 class RoundedPreviewWindow(PreviewWindow):
-    def apply_colors(self):
-        super().apply_colors()
-        self.setStyleSheet("""
-            QToolButton#titlePencil {background:transparent;border:1px solid transparent;}
-            QToolButton#titlePencil:hover {background:%(hover)s;border-color:%(line)s;}
-            QToolButton#titlePencil:focus {border-color:%(focus)s;}
-            QLineEdit#roundedTitleInput {font-size:27px;font-weight:700;padding:3px 7px;}
-        """ % self.colors)
-        for pane in self.panes():
-            if hasattr(pane, "preview_title"):
-                pane.preview_title.pencil.setIcon(QIcon(self.control_icons["pencil"]))
-
-    def add_tab(self, title):
-        pane = super().add_tab(title)
-        layout = pane.centralWidget().layout()
-        placeholder = QWidget()
-        layout.replaceWidget(pane.editor_heading, placeholder)
-        pane.preview_title = EditableTitle(pane)
-        layout.replaceWidget(placeholder, pane.preview_title)
-        placeholder.deleteLater()
-        pane.preview_title.pencil.setIcon(QIcon(self.control_icons["pencil"]))
-        return pane
-
     def open_editor_sample(self):
         sample = next((path for path, meta in self.all_works()
                        if meta.get("preview_fixture") and meta.get("preview_session") == 3), None)
