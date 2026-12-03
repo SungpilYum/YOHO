@@ -75,7 +75,7 @@ def segments(model, device, samples, language, hotwords, cancel):
             yield row, info.language
     except Cancelled:
         raise
-    except (OSError, ImportError, RuntimeError, MemoryError) as error:
+    except (OSError, ImportError, RuntimeError, MemoryError, IndexError) as error:
         if device == 'cpu':
             raise
         raise WhisperAcceleratorError(str(error), device) from error

@@ -17,7 +17,7 @@ def prepare_engine(key, report):
         report(20, 'Whisper 모델을 준비하는 중…')
         try:
             prepare_whisper(device)
-        except (ImportError, OSError, RuntimeError, MemoryError):
+        except (ImportError, OSError, RuntimeError, MemoryError, IndexError):
             if device == 'cpu':
                 raise
             device = 'cpu'

@@ -133,3 +133,15 @@ def test_whisper_gpu_failure_releases_model_and_resumes_cpu(tmp_path, monkeypatc
     child(config, events, Event(), str(path))
     assert calls == ['cuda', 'cpu']
     assert list(events.queue)[-1][0] == 'result'
+
+
+def test_native_metal_index_error_reports_an_accelerator_error():
+    from yoho.whisper_backend import WhisperAcceleratorError, segments
+
+    class FailingModel:
+        def transcribe(self, *_args, **_kwargs):
+            raise IndexError('vector')
+
+    with pytest.raises(WhisperAcceleratorError) as error:
+        list(segments(FailingModel(), 'mps', [], 'ko', '', Event()))
+    assert error.value.device == 'mps'

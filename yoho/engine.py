@@ -120,7 +120,7 @@ def transcribe(audio: Path, key="turbo", language="ko", status=lambda _: None,
     started = perf_counter()
     try:
         model = prepare_whisper(device)
-    except (OSError, ImportError, RuntimeError, MemoryError) as error:
+    except (OSError, ImportError, RuntimeError, MemoryError, IndexError) as error:
         if device == 'cpu':
             raise
         raise WhisperAcceleratorError(str(error), device) from error
