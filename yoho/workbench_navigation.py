@@ -1,6 +1,7 @@
 """Inline client library and the two-position theme switch for the UI sample."""
 import json
 import math
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -60,6 +61,16 @@ class WorkTree(QTreeWidget):
         path = item.data(0, ROLE + 1)
         if path:
             self.open_work.emit(Path(path))
+
+    def keyPressEvent(self, event):
+        if (sys.platform == "darwin" and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                and self.state() != QAbstractItemView.State.EditingState):
+            item = self.currentItem()
+            if item is not None and item.data(0, ROLE + 1):
+                self.activate_item(item, self.currentColumn())
+                event.accept()
+                return
+        super().keyPressEvent(event)
 
     def add_client(self, key, name, count, colors):
         item = QTreeWidgetItem((name, f"{count}개 축어록"))
