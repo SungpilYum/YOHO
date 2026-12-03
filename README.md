@@ -10,7 +10,7 @@
 
 ## 설치파일 다운로드 (Windows CPU / NVIDIA GPU)
 
-[Windows CPU · NVIDIA GPU 설치본 다운로드](https://github.com/SungpilYum/YOHO/releases/tag/v0.12.0-windows.2)
+[Windows CPU · NVIDIA GPU 설치본 다운로드](https://github.com/SungpilYum/YOHO/releases/tag/v0.12.0-windows.3)
 
 GPU 없는 PC는 CPU용, 지원되는 NVIDIA GPU가 있는 PC는 GPU용을 선택하세요. Python·Git·모델을 따로 설치하지 않아도 됩니다. 선택한 설치본의 EXE와 같은 이름으로 시작하는 BIN 파일을 **모두 같은 폴더에** 받은 뒤 EXE를 실행하세요. 두 설치본 중 하나만 설치하면 됩니다. 설치 후에는 인터넷 없이 작동합니다.
 
@@ -24,7 +24,7 @@ GPU 없는 PC는 CPU용, 지원되는 NVIDIA GPU가 있는 PC는 GPU용을 선�
 
 ## Mac Apple Silicon 다운로드
 
-[Mac M1·M2 등 Apple Silicon용 다운로드](https://github.com/SungpilYum/YOHO/releases/tag/v0.12.0-macos.2)
+[Mac M1·M2 등 Apple Silicon용 다운로드](https://github.com/SungpilYum/YOHO/releases/tag/v0.12.0-macos.3)
 
 macOS 14 이상용 미리보기입니다. 새 작업의 기본 모델은 MOSS Apple GPU (MLX)입니다. `.dmg`와 `.dmgpart`를 모두 같은 폴더에 받은 뒤 `.dmg`를 열고 YOHO를 Applications로 드래그합니다. Python·모델 별도 설치 없이 오프라인으로 작동합니다. 무료 ad-hoc 서명을 사용하며 Developer ID 서명·공증은 적용하지 않았습니다. [Mac 설치·최초 실행·GPU 비교 안내](docs/INSTALL-MACOS.md)를 참고하세요.
 

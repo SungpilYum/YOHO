@@ -21,6 +21,13 @@ def test_limit_uses_available_memory_and_large_windows():
     assert all(end - start + overlap_length(end - start) <= 65 for start, end in windows)
 
 
+def test_recording_beyond_the_model_context_is_planned_to_the_end():
+    duration = 3 * 60 * 60
+    windows = plan_windows(duration, 24 * 60 * 60)
+    assert len(windows) == 3 and windows[0][0] == 0 and windows[-1][1] == duration
+    assert all(end - start + overlap_length(end - start) < 90 * 60 for start, end in windows)
+
+
 def test_overlap_reconciles_swapped_ids_and_preserves_unmatched_distinctions():
     previous = [Segment(15, 18, '이 부분부터 이어서 말씀할게요', 'A'),
                 Segment(19, 21, '지금 말씀하신 내용을 이해했습니다', 'B')]

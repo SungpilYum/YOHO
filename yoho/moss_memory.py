@@ -61,8 +61,7 @@ def estimate_window(free, cache_bytes, policy, device='mlx'):
 def plan_windows(duration, maximum):
     context_limit = (CONTEXT_TOKENS - 2 * PROMPT_ALLOWANCE) / (
         AUDIO_TOKENS_PER_SECOND + TIMESTAMP_TOKENS_PER_SECOND + OUTPUT_TOKENS_PER_SECOND)
-    if duration > min(90 * 60, context_limit):
-        raise ValueError('이 녹음은 MOSS의 단일 입력 한도를 초과합니다. 더 짧은 녹음을 선택하세요.')
+    maximum = min(maximum, 90 * 60, context_limit)
     if maximum < min(duration, MIN_WINDOW_SECONDS):
         raise MemoryError('전사에 필요한 여유 메모리가 부족합니다. 다른 앱을 닫은 뒤 다시 시도하세요.')
     if duration <= maximum:
@@ -81,7 +80,7 @@ def out_of_memory(error):
         return True
     detail = str(error).casefold()
     markers = ('out of memory', 'insufficient memory', 'failed to allocate', 'cannot allocate memory',
-               'exceeded the memory limit', 'exceeded memory limit', 'maximum allowed memory',
+               'exceeded the memory limit', 'maximum allowed memory',
                'memory allocation failed', 'allocation exceeds', 'allocator limit')
     return any(marker in detail for marker in markers)
 
