@@ -65,6 +65,11 @@ class Segment:
         if type(self.speaker_edited) is not bool:
             raise ValueError("올바르지 않은 화자 수정 표시입니다.")
         if not isinstance(self.versions,dict):raise ValueError('올바르지 않은 수정 이력입니다.')
+        for metadata in (self.review_warnings, self.reviewed):
+            if not isinstance(metadata, dict) or any(
+                    key not in ('speaker', 'text') or not isinstance(value, str)
+                    for key, value in metadata.items()):
+                raise ValueError('올바르지 않은 확인 상태입니다.')
         for key,state in self.versions.items():
             if key not in ('text','speaker','expression') or not isinstance(state,dict) or state.get('active') not in ('ai','user'):
                 raise ValueError('올바르지 않은 수정 이력입니다.')
@@ -103,8 +108,35 @@ class Transcript:
         else:
             self.speaker_names.pop(speaker, None)
 
-    def save(self, path: Path):
+    def to_data(self):
         data = asdict(self)
+        review = {}
+        for row in data["segments"]:
+            warnings, reviewed = row.pop("review_warnings"), row.pop("reviewed")
+            if warnings or reviewed:
+                review[row["id"]] = {"review_warnings": warnings, "reviewed": reviewed}
+        if review:
+            data["resume_data"]["row_review"] = review
+        return data
+
+    @classmethod
+    def from_data(cls, data):
+        # Keep the serialized Segment shape readable by earlier YOHO releases.
+        review = data.get("resume_data", {}).pop("row_review", {})
+        if not isinstance(review, dict):
+            raise ValueError('올바르지 않은 확인 상태입니다.')
+        for row in data["segments"]:
+            metadata = review.get(row.get("id"), {})
+            if not isinstance(metadata, dict):
+                raise ValueError('올바르지 않은 확인 상태입니다.')
+            for field in ("review_warnings", "reviewed"):
+                if field in metadata:
+                    row[field] = metadata[field]
+        data["segments"] = [Segment(**row) for row in data["segments"]]
+        return cls(**data)
+
+    def save(self, path: Path):
+        data = self.to_data()
         data["version"] = 5
         # Relative paths allow moving a project together with its audio.
         try:
@@ -118,10 +150,9 @@ class Transcript:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
         if data.pop("version", None) not in (1, 2, 3, 4, 5):
             raise ValueError("지원하지 않는 프로젝트 버전입니다.")
-        data["segments"] = [Segment(**s) for s in data["segments"]]
         audio = Path(data["audio_path"])
         data["audio_path"] = str((path.parent / audio).resolve()) if not audio.is_absolute() else str(audio)
-        return cls(**data)
+        return cls.from_data(data)
 
     def export_txt(self, path: Path, include_timestamps=True, include_speakers=True, include_metadata=True, filler_parentheses=False):
         lines = ["YOHO · You Only Hear Once", f"녹음: {Path(self.audio_path).name}",

@@ -1,4 +1,5 @@
 from threading import Event
+import json
 
 import numpy as np
 
@@ -6,6 +7,7 @@ from yoho.domain import Segment, Transcript
 from yoho.range_review import apply_candidates, retranscribe
 from yoho.review_warnings import ENGLISH, RETRY, SPEAKER, acknowledge, visible_warning
 from yoho.revisions import edit, merge
+from yoho.workspace import encode_document, decode_document
 
 
 def test_range_retranscription_adds_context_without_shifting_the_recording_times(monkeypatch):
@@ -41,3 +43,13 @@ def test_range_review_keeps_ambiguous_rows_and_only_reopens_changed_warnings():
     assert apply_candidates(doc, {unchanged.id}, [Segment(0, 6, '모호하게 합쳐진 발화')]) == (0, 1)
     assert unchanged.text == first.text and second.text == '보존되는 다음 줄'
     assert visible_warning(unchanged, 3) == RETRY and not visible_warning(unchanged, 2)
+
+
+def test_warning_storage_keeps_segment_schema_compatible():
+    row = Segment(0, 3, 'I am speaking English.', '미지정', review_warnings={'text': ENGLISH})
+    acknowledge(row)
+    doc = Transcript('audio.wav', [row])
+    encoded = encode_document(doc)
+    legacy = json.loads(encoded)
+    assert 'review_warnings' not in legacy['segments'][0] and 'reviewed' not in legacy['segments'][0]
+    assert decode_document(encoded) == doc

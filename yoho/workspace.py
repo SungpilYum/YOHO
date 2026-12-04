@@ -1,5 +1,5 @@
 """Local transactional .yoho work files, identified by complete audio bytes."""
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
 from uuid import uuid4
@@ -11,7 +11,7 @@ import sqlite3
 import tempfile
 import time
 from platformdirs import user_data_path
-from .domain import Transcript, Segment
+from .domain import Transcript
 
 APPLICATION_ID = 0x594F484F
 FORMAT_VERSION = 2
@@ -51,13 +51,11 @@ def fingerprint(path, cancel=None, progress=lambda _:None):
 
 
 def encode_document(doc):
-    return json.dumps(asdict(doc),ensure_ascii=False,separators=(',',':'))
+    return json.dumps(doc.to_data(),ensure_ascii=False,separators=(',',':'))
 
 
 def decode_document(payload):
-    data=json.loads(payload)
-    data['segments']=[Segment(**s) for s in data['segments']]
-    return Transcript(**data)
+    return Transcript.from_data(json.loads(payload))
 
 
 class WorkspaceStore:
