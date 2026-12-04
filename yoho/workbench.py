@@ -181,6 +181,15 @@ class WorkPane(MainWindow):
         self.resume_first_window = 0
         self.resuming_transcription = False
         self.transcription_note = ''
+        self.transcription_stage = ''
+        self.transcription_device = ''
+        self.live_transcript = False
+        self.live_view_opened = False
+        self.live_units = 0
+        self.pending_live_snapshot = None
+        self.hidden_draft_rows = set()
+        self.live_timer = QTimer(self, interval=120, singleShot=True)
+        self.live_timer.timeout.connect(self.publish_live_snapshot)
         self.legacy_panel = self.takeCentralWidget()
         self.legacy_panel.setParent(self)
         self.legacy_panel.hide()
@@ -277,13 +286,19 @@ class WorkPane(MainWindow):
             self.transcription_progress = saved.resume_data if saved is not None else {}
             self.resume_first_window = len(completed_window_indices(self.transcription_progress))
             self.transcription_note = ''
+            self.transcription_stage = '녹음 준비 중…'
+            self.transcription_device = ''
+            self.live_view_opened = self.live_transcript = self.resuming_transcription
+            self.live_units = self.saved_units(saved) if saved is not None else 0
+            self.pending_live_snapshot = None
+            self.transcript_state.rings.row.selection = None
         super().launch(action, result_handler)
-        if self.worker and self.job_panel.kind == 'convert':
-            self.worker.status.connect(self.update_transcription_note)
         self.update_editor_header()
         self.shell.job_changed()
 
     def work_finished(self):
+        self.live_timer.stop()
+        self.pending_live_snapshot = None
         super().work_finished()
         self.update_editor_header()
         self.shell.job_changed()
@@ -394,7 +409,7 @@ class WorkPane(MainWindow):
         status_row.addWidget(self.status, 1)
         status_row.addWidget(self.names_btn, 0, Qt.AlignmentFlag.AlignRight)
         layout.addLayout(status_row)
-        self.resume_strip = ResumeStrip(self.resume_transcription, self.cancel_work)
+        self.resume_strip = ResumeStrip(self.resume_transcription, self.cancel_work, self.show_illustrated_progress)
         layout.addWidget(self.resume_strip)
         layout.addWidget(self.correction_legend)
         self.table.setItemDelegate(PreviewDelegate(self))
@@ -403,43 +418,115 @@ class WorkPane(MainWindow):
             self.table.setColumnWidth(column, width)
         self.transcript_view = QStackedWidget()
         self.transcript_view.addWidget(self.table)
-        self.transcript_state = TranscriptionState(self.cancel_work)
+        self.transcript_state = TranscriptionState(self.cancel_work, self.show_completed_transcript)
         self.transcript_view.addWidget(self.transcript_state)
         layout.addWidget(self.transcript_view, 1)
         return page
 
     def receive_transcription_snapshot(self, snapshot):
-        self.transcription_progress = snapshot.resume_data
+        data = snapshot.resume_data
+        self.transcription_progress = data
+        units = self.saved_units(snapshot)
+        if units > self.live_units and not data.get('draft_ids') and not data.get('complete'):
+            self.live_units = units
+            self.pending_live_snapshot = snapshot
+            if self.live_transcript and not self.live_timer.isActive():
+                self.live_timer.start()
         self.update_transcript_view()
 
-    def update_transcription_note(self, note):
-        if note.startswith(('메모리에 맞춰', '메모리 부족으로')):
-            self.transcription_note = note
+    @staticmethod
+    def saved_units(snapshot):
+        data = snapshot.resume_data
+        windows = data.get('windows') or ()
+        if len(windows) > 1:
+            return len(completed_window_indices(data))
+        if data.get('signature', {}).get('engine') == 'turbo':
+            return sum(not row.revision_unmatched for row in snapshot.segments)
+        return 0
+
+    def publish_live_snapshot(self):
+        if self.worker is None or not self.live_transcript or self.pending_live_snapshot is None:
+            return
+        snapshot, self.pending_live_snapshot = self.pending_live_snapshot, None
+        self.apply_partial(snapshot)
+        self.update_transcript_view()
+
+    def apply_partial(self, incoming):
+        preserve_view = self.live_view_opened and self.job_panel.kind == 'convert'
+        scroll = self.table.verticalScrollBar().value()
+        super().apply_partial(incoming, preserve_order=preserve_view)
+        if preserve_view:
+            self.table.verticalScrollBar().setValue(scroll)
+
+    def show_completed_transcript(self):
+        if self.worker is not None and (self.live_units or self.resuming_transcription):
+            self.live_view_opened = self.live_transcript = True
+            self.publish_live_snapshot()
+            self.update_transcript_view()
+
+    def show_illustrated_progress(self):
+        if self.worker is not None:
+            delegate = self.table.itemDelegate()
+            delegate.commit_active()
+            delegate.close_active()
+            self.live_transcript = False
+            self.live_timer.stop()
+            self.update_transcript_view()
+
+    def report_worker_status(self, message):
+        super().report_worker_status(message)
+        if self.job_panel.kind != 'convert':
+            return
+        if message.startswith(('메모리에 맞춰', '메모리 부족으로')):
+            self.transcription_note = message
+        else:
+            self.transcription_stage = message
+        if message.startswith(('Whisper GPU 실행에 실패', 'Apple GPU에서 처리를 계속')):
+            self.transcription_device = ''
+        self.update_transcript_view()
+
+    def show_execution(self, phase, model, device):
+        super().show_execution(phase, model, device)
+        if phase == 'asr' and self.job_panel.kind == 'convert':
+            from .job_panel import DEVICE_NAMES, MODEL_NAMES
+
+            name = 'MOSS' if model == 'moss-mlx' else MODEL_NAMES.get(model, model)
+            self.transcription_device = f'{name} · {DEVICE_NAMES.get(device, device)}'
             self.update_transcript_view()
 
     def update_transcript_view(self):
         if not hasattr(self, 'transcript_view'):
             return
         converting = self.worker is not None and self.job_panel.kind == 'convert'
-        resuming = converting and self.resuming_transcription
+        reviewing = converting and self.live_transcript
         stopping = converting and not self.cancel_btn.isEnabled()
         data = self.doc.resume_data if self.doc else {}
         recovered = bool(self.workspace.path and self.doc and not self.worker and not data.get('complete')
                          and self.doc.processing_state in ('cancelled', 'error'))
-        if resuming:
+        if reviewing:
             self.resume_strip.show_running(self.transcription_progress, self.preferences.theme,
                                            self.resume_first_window, stopping=stopping,
-                                           note=self.transcription_note)
+                                           resuming=self.resuming_transcription)
         elif recovered:
             self.show_recovered_transcript(data)
         else:
             self.resume_strip.hide()
-        illustrated = converting and not resuming
+        illustrated = converting and not reviewing
         if illustrated:
             self.transcript_state.update_state(self.preferences.theme, self.preferences.layout_density == 'compact',
-                                               self.transcription_progress, stopping=stopping,
-                                               note=self.transcription_note)
+                                               self.transcription_progress, first_window=self.resume_first_window,
+                                               resuming=self.resuming_transcription, stopping=stopping,
+                                               note=self.transcription_note, stage=self.transcription_stage,
+                                               model_device=self.transcription_device,
+                                               show_enabled=bool(self.live_units or self.resuming_transcription))
         self.transcript_view.setCurrentIndex(int(illustrated))
+        draft_ids = set(data.get('draft_ids', ())) if reviewing else set()
+        hidden = ({index for index, row in enumerate(self.doc.segments) if row.id in draft_ids}
+                  if draft_ids else set())
+        for index in self.hidden_draft_rows | hidden:
+            if index < self.table.rowCount():
+                self.table.setRowHidden(index, index in hidden)
+        self.hidden_draft_rows = hidden
         self.correction_legend.setVisible(not illustrated)
         self.status.setVisible(not converting)
         self.progress_box.setVisible(self.worker is not None and not converting)

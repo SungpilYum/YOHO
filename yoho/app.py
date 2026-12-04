@@ -514,12 +514,12 @@ class MainWindow(QMainWindow):
         if self.show_transcription_updates:
             self.apply_partial(incoming)
 
-    def apply_partial(self, incoming):
+    def apply_partial(self, incoming, *, preserve_order=False):
         """Merge worker snapshots by immutable ID, preserving GUI edits and playback."""
         from copy import deepcopy
         incoming = deepcopy(incoming)
         current = {s.id: s for s in self.doc.segments} if self.doc else {}
-        from .revisions import merge
+        from .revisions import apply, merge
         for segment in incoming.segments:
             first_match=False
             ai_id=segment.id
@@ -532,6 +532,8 @@ class MainWindow(QMainWindow):
                     first_match=ai_id not in self._retranscription_map
                     self._retranscription_map[ai_id]=old.id
             if old is not None:
+                for field in segment.versions:
+                    apply(segment, field, 'ai')
                 merge(segment,old,prefer_user=first_match or old.revision_unmatched)
                 if old.speaker_edited:
                     segment.speaker = old.speaker
@@ -553,6 +555,9 @@ class MainWindow(QMainWindow):
                 retained=deepcopy(current.get(segment_id,old));retained.revision_unmatched=True
                 incoming.segments.append(retained)
         if self._retranscription_edits:incoming.segments.sort(key=lambda s:s.start)
+        if preserve_order:
+            order = {segment_id: index for index, segment_id in enumerate(current)}
+            incoming.segments.sort(key=lambda segment: order.get(segment.id, len(order)))
         if incoming.resume_data and self._retranscription_map:
             incoming.resume_data['revision_id_map']={**incoming.resume_data.get('revision_id_map',{}),**self._retranscription_map}
             if 'draft_ids' in incoming.resume_data:
@@ -978,6 +983,9 @@ class MainWindow(QMainWindow):
         badge.setText(f'{prefix} · {MODEL_NAMES.get(model, model)} · {DEVICE_NAMES.get(device, device)}')
         badge.show()
 
+    def report_worker_status(self, message):
+        self.status.setText(message)
+
     def busy_controls(self):
         return [self.open_audio, self.transcribe_btn, self.names_btn, self.expressions_btn, self.settings_btn,
                 self.speaker_mode, self.speaker_auto, self.speaker_count,self.resume_transcription_btn,self.speaker_analyze_btn]
@@ -1004,7 +1012,7 @@ class MainWindow(QMainWindow):
             self.worker=TranscriptionWorker(self._speaker_config,self._speaker_path,self,target=child,
                                              service=self.inference,command='speakers')
         else:self.worker=Worker(action,self,context=context)
-        self.worker.status.connect(self.status.setText)
+        self.worker.status.connect(self.report_worker_status)
         self.worker.progress.connect(self.job_panel.progress)
         self.worker.speaker_progress.connect(self.job_panel.speaker_progress)
         self.worker.execution.connect(self.show_execution)
@@ -1039,7 +1047,9 @@ class MainWindow(QMainWindow):
             from .resume import recover_progress
             state = 'cancelled' if worker.cancel.is_set() else self.doc.processing_state
             try:
-                self.apply_partial(recover_progress(self.doc, self.workspace.path, self.workspace.identity))
+                recovered = recover_progress(self.doc, self.workspace.path, self.workspace.identity)
+                if recovered is not self.doc:
+                    self.apply_partial(recovered)
                 if not self.doc.resume_data.get('complete'):
                     self.doc.processing_state = state
             except (OSError, ValueError) as error:

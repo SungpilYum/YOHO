@@ -1,12 +1,12 @@
 """Transcription progress and the status above a restored transcript."""
 from functools import lru_cache
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
                                QSizePolicy, QVBoxLayout, QWidget)
 
-from .progress import completed_window_indices
+from .progress import clock_text, completed_window_indices, length
 from .workbench_theme import BRAND_DIR
 
 
@@ -21,10 +21,13 @@ class RingRow(QWidget):
     """Paint a moving arc for the active window and a check for saved windows."""
 
     step = 36
+    selected = Signal(int)
 
-    def __init__(self, numbered):
+    def __init__(self, numbered, selectable):
         super().__init__()
         self.numbered = numbered
+        self.selectable = selectable
+        self.selection = None
         self.numbers = (None,)
         self.completed = set()
         self.active = None
@@ -33,12 +36,17 @@ class RingRow(QWidget):
         self.setFixedHeight(51 if numbered else 35)
         self.clock = QTimer(self, interval=55)
         self.clock.timeout.connect(self.advance)
+        if selectable:
+            self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            self.setAccessibleName('구간 선택')
 
     def set_progress(self, theme, numbers, completed, *, indeterminate):
         self.theme = theme
         self.numbers = (None,) if indeterminate else numbers
         self.completed = completed
         self.active = next((index for index in self.numbers if index not in completed), None)
+        if self.selection not in self.numbers:
+            self.selection = None
         self.setMinimumWidth(len(self.numbers) * self.step)
         self.sync_animation()
         self.update()
@@ -62,6 +70,32 @@ class RingRow(QWidget):
         self.angle = (self.angle + 19) % 360
         self.update()
 
+    def select(self, index):
+        self.selection = index
+        self.selected.emit(index)
+        self.update()
+
+    def mousePressEvent(self, event):
+        left = (self.width() - len(self.numbers) * self.step) / 2
+        column = int((event.position().x() - left) // self.step)
+        if (self.selectable and event.button() == Qt.MouseButton.LeftButton
+                and 0 <= column < len(self.numbers) and self.numbers[column] is not None):
+            self.select(self.numbers[column])
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def keyPressEvent(self, event):
+        if (self.selectable and event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right)
+                and self.numbers and self.numbers[0] is not None):
+            index = self.selection if self.selection is not None else self.active
+            position = self.numbers.index(index) if index is not None else 0
+            step = -1 if event.key() == Qt.Key.Key_Left else 1
+            self.select(self.numbers[max(0, min(len(self.numbers) - 1, position + step))])
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -70,6 +104,10 @@ class RingRow(QWidget):
         for column, number in enumerate(self.numbers):
             x = left + self.step * (column + .5)
             ring = QRectF(x - 11, 5, 22, 22)
+            if number is not None and number == self.selection:
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.setPen(QPen(QColor(fill), 1))
+                painter.drawEllipse(ring.adjusted(-3, -3, 3, 3))
             if number in self.completed:
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(QColor(fill))
@@ -94,9 +132,9 @@ class RingRow(QWidget):
 
 
 class ChunkRings(QScrollArea):
-    def __init__(self, numbered=False):
+    def __init__(self, numbered=False, selectable=False):
         super().__init__()
-        self.row = RingRow(numbered)
+        self.row = RingRow(numbered, selectable)
         self.setWidget(self.row)
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.Shape.NoFrame)
@@ -134,7 +172,7 @@ class ChunkRings(QScrollArea):
 
 
 class TranscriptionState(QFrame):
-    def __init__(self, stop):
+    def __init__(self, stop, show_transcript):
         super().__init__()
         self.setObjectName('transcriptionState')
         self.setAccessibleName('축어록 처리 상태')
@@ -147,39 +185,84 @@ class TranscriptionState(QFrame):
         self.heading = QLabel('전사 중', alignment=Qt.AlignmentFlag.AlignCenter)
         self.heading.setStyleSheet('font-size:24px;font-weight:700;')
         layout.addWidget(self.heading)
-        self.rings = ChunkRings()
+        self.rings = ChunkRings(selectable=True)
+        self.rings.row.selected.connect(self.update_window_detail)
         layout.addWidget(self.rings, 0, Qt.AlignmentFlag.AlignHCenter)
         self.detail = QLabel(alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
         layout.addWidget(self.detail)
+        self.coverage = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.coverage)
+        self.model_device = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.model_device)
+        self.window_detail = QLabel(alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
+        layout.addWidget(self.window_detail)
         self.note = QLabel(alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
         layout.addWidget(self.note)
         self.stop = QPushButton('중단')
         self.stop.setObjectName('stopButton')
         self.stop.clicked.connect(stop)
-        layout.addWidget(self.stop, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.show_transcript = QPushButton('완료된 구간 보기')
+        self.show_transcript.setObjectName('previewPrimary')
+        self.show_transcript.clicked.connect(show_transcript)
+        actions = QHBoxLayout()
+        actions.addStretch()
+        actions.addWidget(self.show_transcript)
+        actions.addWidget(self.stop)
+        actions.addStretch()
+        layout.addLayout(actions)
         layout.addStretch(2)
         self.view = None
+        self.data = {}
+        self.stage = ''
 
-    def update_state(self, theme, compact, data, *, stopping=False, note=''):
+    def update_state(self, theme, compact, data, *, first_window=0, resuming=False, stopping=False,
+                     note='', stage='', model_device='', show_enabled=False):
         view = theme, compact
         if view != self.view:
             self.view = view
-            size = 145 if compact else 228
+            size = 102 if compact else 150
             self.picture.setPixmap(artwork(theme).scaled(
                 size, size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
             bg, edge = ('#141B2F', '#2C3B5C') if theme == 'dark' else ('#FFFAF6', '#EFDFD4')
             self.setStyleSheet(
                 f'QFrame#transcriptionState {{background:{bg};border:1px solid {edge};border-radius:14px;}}')
-        completed, total = self.rings.set_progress(data, theme)
+        self.data = data
+        self.stage = stage
+        self.heading.setText('이어서 전사 중' if resuming else '전사 중')
+        completed, total = self.rings.set_progress(data, theme, first_window)
         self.detail.setText(f'{completed}/{total} 구간 완료' if total > 1 else '녹음 전체 처리 중')
+        windows = data.get('windows') or ()
+        duration = data.get('duration', 0)
+        done = length(windows[index] for index in completed_window_indices(data)) if windows else data.get('until', 0)
+        self.coverage.setText(f'{clock_text(done)} / {clock_text(duration)} 저장됨' if duration else '')
+        self.coverage.setVisible(bool(duration))
+        self.model_device.setText(model_device)
+        self.model_device.setVisible(bool(model_device))
+        self.update_window_detail()
         self.note.setText(note)
         self.note.setVisible(bool(note))
         self.stop.setText('중단 중…' if stopping else '중단')
         self.stop.setEnabled(not stopping)
+        self.show_transcript.setEnabled(show_enabled)
+
+    def update_window_detail(self, _selected=None):
+        windows = self.data.get('windows') or ()
+        row = self.rings.row
+        index = row.selection if row.selection is not None else row.active
+        detail = self.stage
+        if index is not None and index < len(windows):
+            start, end = windows[index]
+            if index in row.completed:
+                detail = '저장됨'
+            elif index != row.active:
+                detail = '대기 중'
+            detail = f'{index + 1}번 구간  {clock_text(start)}–{clock_text(end)} · {detail or "처리 중"}'
+        self.window_detail.setText(detail)
+        self.window_detail.setVisible(bool(detail))
 
 
 class ResumeStrip(QFrame):
-    def __init__(self, resume, stop):
+    def __init__(self, resume, stop, show_progress):
         super().__init__()
         self.setObjectName('notice')
         self.setAccessibleName('저장된 전사 상태')
@@ -200,6 +283,9 @@ class ResumeStrip(QFrame):
         self.resume.setObjectName('previewPrimary')
         self.resume.clicked.connect(resume)
         layout.addWidget(self.resume)
+        self.show_progress = QPushButton('진행 화면 보기')
+        self.show_progress.clicked.connect(show_progress)
+        layout.addWidget(self.show_progress)
         self.stop = QPushButton('중단')
         self.stop.setObjectName('stopButton')
         self.stop.clicked.connect(stop)
@@ -210,18 +296,20 @@ class ResumeStrip(QFrame):
         self.heading.setText(heading)
         self.detail.setText(detail)
         self.rings.hide()
+        self.show_progress.hide()
         self.stop.hide()
         self.resume.setVisible(resumable)
         self.resume.setEnabled(enabled)
         self.show()
 
-    def show_running(self, data, theme, first_window, *, stopping, note=''):
-        self.heading.setText('중단 중…' if stopping else '이어서 전사 중')
+    def show_running(self, data, theme, first_window, *, stopping, resuming):
+        self.heading.setText('중단 중…' if stopping else '이어서 전사 중' if resuming else '전사 중')
         completed, total = self.rings.set_progress(data, theme, first_window)
-        detail = f'전체 {completed}/{total} 구간 완료' if total > 1 else '저장한 지점부터 처리 중'
-        self.detail.setText(f'{detail} · {note}' if note else detail)
+        detail = f'전체 {completed}/{total} 구간 완료' if total > 1 else '완료된 대사까지 표시 중'
+        self.detail.setText(detail)
         self.rings.show()
         self.resume.hide()
+        self.show_progress.show()
         self.stop.setText('중단 중…' if stopping else '중단')
         self.stop.setEnabled(not stopping)
         self.stop.show()

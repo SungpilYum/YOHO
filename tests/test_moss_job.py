@@ -46,6 +46,20 @@ def test_overlap_reconciles_swapped_ids_and_preserves_unmatched_distinctions():
     assert [row.speaker for row in merge_window(unmatched, previous, 22, 'recording', 1)] == ['확인 · 2A', '확인 · 2B']
 
 
+def test_fixed_speakers_use_timing_and_keep_the_requested_limit():
+    previous = [Segment(14, 16, '첫 사람 발화입니다', 'A'),
+                Segment(17, 20, '둘째가 말씀했어요', 'B')]
+    current = [Segment(14.1, 15.9, '문장이 다르게 인식됐어요', 'S02'),
+               Segment(17.1, 19.9, '다른 표현입니다', 'S01'),
+               Segment(22, 23, '첫 사람의 이어지는 말', 'S02'),
+               Segment(24, 25, '둘째의 이어지는 말', 'S01'),
+               Segment(26, 27, '모델이 추가한 번호', 'S03')]
+    rows = merge_window(current, previous, 20, 'recording', 2, count=2)
+    assert [row.speaker for row in rows] == ['A', 'B', '미지정']
+    assert [row.speaker for row in merge_window(current[2:], [], 20, 'recording', count=2)] == ['A', 'B', '미지정']
+    assert [row.speaker for row in merge_window(current[2:], previous, 20, 'recording', 2, count=2)] == ['미지정'] * 3
+
+
 @pytest.fixture
 def job_fixture(tmp_path, monkeypatch):
     from yoho import moss, moss_job, runtime

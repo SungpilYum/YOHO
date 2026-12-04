@@ -135,6 +135,7 @@ def verify(image):
             mlx_result = json.loads(report.read_text(encoding='utf-8'))
             if not mlx_result.get('ok') or not mlx_result.get('model_switch_prepared'):
                 raise RuntimeError('Frozen Apple GPU MOSS verification failed: ' + str(mlx_result))
+            assert mlx_result['active_model_and_device_visible']
             import wave
             long_sample = Path(folder) / 'three-windows.wav'
             with wave.open(str(sample), 'rb') as source, wave.open(str(long_sample), 'wb') as output:
@@ -147,6 +148,7 @@ def verify(image):
             resume = json.loads(report.read_text(encoding='utf-8'))
             if not resume.get('ok') or not resume.get('user_edit_preserved') or not resume.get('resumed_with_remaining_rings'):
                 raise RuntimeError('Frozen Apple GPU MOSS resume failed: ' + str(resume))
+            assert resume['live_completed_rows'] and resume['open_editor_preserved'] and resume['fixed_speakers_limited']
             whisper = reports / 'whisper-transcript-only.json'
             run([executable, '--benchmark-moss', sample.resolve(), whisper, '--model', 'turbo',
                  '--device', 'cpu', '--runs', '1'], env=env, timeout=900)
@@ -187,6 +189,7 @@ def verify(image):
                 'frozen_mlx': 'passed', 'model_switch_prepared': True,
                 'frozen_mlx_resume': 'passed', 'faster_whisper_transcript_only': True,
                 'forced_app_recovery': 'passed',
+                'live_completed_rows': True, 'fixed_speakers_limited': True, 'active_model_and_device_visible': True,
                 'whisper_metal': os.environ.get('YOHO_MAC_WHISPER_METAL') == '1',
             }, indent=2), encoding='utf-8')
         finally:

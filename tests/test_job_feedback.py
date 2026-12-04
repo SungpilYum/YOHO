@@ -80,6 +80,10 @@ def test_chunk_rings_and_restored_transcript_follow_the_work_state(tmp_path, mon
     assert not pane.transcript_state.picture.pixmap().isNull()
     state = pane.transcript_state
     assert state.rings.isVisible() and state.rings.row.numbers == (None,)
+    assert not state.show_transcript.isEnabled()
+    pane.report_worker_status('대사와 화자를 함께 처리 중…')
+    pane.show_execution('asr', 'moss', 'cuda')
+    assert state.model_device.text() == 'MOSS · NVIDIA CUDA'
     snapshot = Transcript('audio.wav', [Segment(0, 55, '저장 중인 초안', 'A')],
                           resume_data={'windows': [[i * 10, (i + 1) * 10] for i in range(6)],
                                        'completed': [0, 1], 'until': 55})
@@ -88,6 +92,10 @@ def test_chunk_rings_and_restored_transcript_follow_the_work_state(tmp_path, mon
     assert state.rings.row.completed == {0, 1} and state.rings.row.active == 2
     assert state.detail.text() == '2/6 구간 완료'
     assert pane.table.isHidden() and pane.doc.segments[0].text == '저장된 문장'
+    assert '3번 구간' in state.window_detail.text() and '대사와 화자를 함께 처리 중' in state.window_detail.text()
+    state.rings.row.select(0)
+    assert '1번 구간' in state.window_detail.text() and '저장됨' in state.window_detail.text()
+    assert state.show_transcript.isEnabled()
     pane.worker = None
     pane.doc.processing_state = 'cancelled'
     pane.doc.resume_data.update(snapshot.resume_data)
@@ -96,6 +104,7 @@ def test_chunk_rings_and_restored_transcript_follow_the_work_state(tmp_path, mon
     assert pane.resume_strip.detail.text().startswith('00:00:20까지 저장됨')
     pane.worker = SimpleNamespace(cancel=Event())
     pane.resuming_transcription = True
+    pane.live_view_opened = pane.live_transcript = True
     pane.resume_first_window = 2
     pane.receive_transcription_snapshot(snapshot)
     assert pane.table.isVisible() and pane.resume_strip.heading.text() == '이어서 전사 중'
@@ -108,4 +117,46 @@ def test_chunk_rings_and_restored_transcript_follow_the_work_state(tmp_path, mon
     assert pane.doc.segments[0].text == '저장된 문장'
     pane.worker = None
     pane.workspace.path = None
+    window.close()
+
+
+def test_live_transcript_opens_by_choice_and_excludes_private_drafts(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from threading import Event
+    from types import SimpleNamespace
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(Preferences, 'path', staticmethod(lambda: tmp_path / 'preferences.json'))
+    window = Workbench(workspace_root=tmp_path / 'work')
+    window.show()
+    pane = window.add_tab('작업')
+    window.activate_tab(pane)
+    pane.doc = Transcript('audio.wav', processing_state='transcribing')
+    pane.worker = SimpleNamespace(cancel=Event())
+    pane.job_panel.kind = 'convert'
+    data = {'signature': {'engine': 'moss', 'format': 2}, 'duration': 30,
+            'windows': [[0, 10], [10, 20], [20, 30]], 'completed': [0], 'until': 10}
+    first = Segment(1, 8, '저장된 첫 대사', 'A')
+    snapshot = Transcript('audio.wav', [first], processing_state='transcribing', resume_data=data)
+    pane.receive_transcription_snapshot(snapshot)
+    assert pane.table.isHidden() and pane.table.rowCount() == 0
+    staged = Segment(11, 15, '아직 확정되지 않은 대사', 'B')
+    pane.receive_transcription_snapshot(replace(snapshot, segments=[first, staged], resume_data={
+        **data, 'draft_ids': [staged.id], 'until': 15}))
+    pane.transcript_state.show_transcript.click()
+    assert pane.table.isVisible() and pane.table.rowCount() == 1
+    assert pane.table.item(0, 3).text() == '저장된 첫 대사'
+    pane.table.item(0, 3).setText('사용자 수정')
+    pane.receive_transcription_snapshot(replace(snapshot, segments=[first, replace(staged, text='확정된 대사')],
+        resume_data={**data, 'completed': [0, 1], 'until': 20}))
+    pane.publish_live_snapshot()
+    assert pane.table.rowCount() == 2
+    assert [pane.table.item(index, 3).text() for index in range(2)] == ['사용자 수정', '확정된 대사']
+    assert pane.doc.segments[0].versions['text']['ai'] == '저장된 첫 대사'
+    pane.resume_strip.show_progress.click()
+    assert pane.transcript_state.isVisible() and pane.table.isHidden()
+    pane.transcript_state.show_transcript.click()
+    assert pane.table.isVisible() and pane.table.rowCount() == 2
+    pane.worker = None
+    pane.dirty = False
     window.close()

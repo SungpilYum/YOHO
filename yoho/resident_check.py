@@ -63,7 +63,11 @@ def run(audio, root, report):
             worker = window.worker
             assert worker is not None and window.transcript_state.isVisible() and window.transcript_state.stop.isVisible()
             assert window.table.isHidden() and window.transcript_state.heading.text() == '전사 중'
+            assert not window.transcript_state.show_transcript.isEnabled()
             assert not window.transcription_tools.isEnabled()
+            from .job_panel import DEVICE_NAMES
+            wait(app, lambda: bool(window.transcript_state.model_device.text()) or bool(errors), timeout=180)
+            assert DEVICE_NAMES[device] in window.transcript_state.model_device.text()
             wait(app, lambda: bool(window.doc.segments) or bool(errors), timeout=180)
             first = time.monotonic() - started
             wait(app, lambda: window.worker is None, timeout=180)
@@ -109,6 +113,7 @@ def run(audio, root, report):
         result.update(ok=True, startup_s=round(startup_time, 3), startup=splash.prepared, runs=runs,
                       transfer=str(transfer), original_audio=str(old_audio), shutdown_clean=True,
                       waveform=True, progress_card_visibility=True, font=FONT_FAMILY, rounded_speaker_control=True,
+                      active_model_and_device_visible=True,
                       new_work_action=True, wide_round_logo=True, moss_speaker_labels=True,
                       model_switch_prepared=switched)
     except Exception:

@@ -9,6 +9,7 @@ import json,time
 def exercise(audio, report):
     from PySide6.QtCore import Qt,QEvent
     from PySide6.QtGui import QKeyEvent
+    from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
     from yoho.app import MainWindow
     from yoho.domain import Transcript
@@ -79,8 +80,18 @@ def exercise(audio, report):
     assert w.resume_strip.heading.text() == '이어서 전사 중'
     assert w.resume_strip.rings.row.numbers == remaining
     assert w.resume_strip.detail.text() == f'전체 {len(before)}/{total} 구간 완료'
+    w.begin_correction(edited_id, 3, play=False)
+    active_editor = w.table.itemDelegate().active_editor
+    active_editor.setText('전사 중 작성하고 있는 임시 문장')
+    active_editor.setCursorPosition(4)
+    wait(app, lambda: w.worker is None or w.table.rowCount() > saved_rows, timeout=240)
+    assert w.worker is not None and w.table.rowCount() > saved_rows, errors
+    assert w.table.itemDelegate().active_editor is active_editor
+    assert active_editor.text() == '전사 중 작성하고 있는 임시 문장' and active_editor.cursorPosition() == 4
+    QTest.keyClick(active_editor, Qt.Key.Key_Escape)
     wait(app, lambda: w.worker is None, timeout=240)
     assert not errors and w.doc.resume_data['complete'] and w.resume_strip.isHidden()
+    assert {segment.speaker for segment in w.doc.segments} <= {'A', 'B', '미지정'}
     assert not phases
     assert '예상' not in w.timing_caption.text()
     corrected=next(s for s in w.doc.segments if s.id==edited_id)
@@ -111,7 +122,8 @@ def exercise(audio, report):
         'sequential_rows':seen,'no_duplicate_ids':True,'explicit_revision_single_click':True,
         'ai_base_edit_replaces_user':True,'speaker_phases':phases,
         'recovered_transcript_visible':True,'saved_speakers_visible':True,
-        'resumed_with_remaining_rings':True,'shown_window_numbers':[index+1 for index in remaining]}
+        'resumed_with_remaining_rings':True,'shown_window_numbers':[index+1 for index in remaining],
+        'live_completed_rows':True,'open_editor_preserved':True,'fixed_speakers_limited':True}
     assert shell.close()
     report.write_text(json.dumps(result,indent=2),encoding='utf-8')
 
