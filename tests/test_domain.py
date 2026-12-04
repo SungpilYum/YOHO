@@ -49,6 +49,6 @@ def test_diarization_options_and_labels_survive_save_and_txt(tmp_path):
     assert Transcript.load(path) == doc
     doc.export_txt(tmp_path / "session.txt")
     text = (tmp_path / "session.txt").read_text(encoding="utf-8-sig")
-    assert "3명 지정 · 감지 3명" in text
+    assert "최대 3명 · 감지 3명" in text
     for label in ("A", "B", "C"):
         assert f"] {label}\n" in text

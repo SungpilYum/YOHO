@@ -164,12 +164,23 @@ def test_rounded_transcript_and_hidden_column_shades(tmp_path, monkeypatch):
         table = pane.table
         for theme in ("light", "dark"):
             preview.set_preview_theme(theme, persist=False)
-            region = table.mask()
-            assert not region.contains(QPoint(1, 1))
-            assert not region.contains(QPoint(table.width() - 2, table.height() - 2))
-            assert region.contains(QPoint(table.width() // 2, 1))
             table.columns.set_collapsed(0, True)
+            table.columns.set_collapsed(4, True)
             app.processEvents()
+            frame = pane.transcript_frame.grab().toImage()
+            ratio = frame.devicePixelRatio()
+            right = int(pane.transcript_frame.width() * ratio) - 1
+            bottom = int(pane.transcript_frame.height() * ratio) - 1
+            page, stroke = (QColor(pane.colors[key]) for key in ("window", "tableBorder"))
+            assert table.mask().isEmpty()
+            assert pane.transcript_frame.outline.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            assert all(frame.pixelColor(x, y) == page for x, y in ((0, 0), (right, 0), (0, bottom), (right, bottom)))
+            assert all(frame.pixelColor(x, y) == stroke for x, y in (
+                (right // 2, 0), (right // 2, bottom), (0, bottom // 2), (right, bottom // 2)))
+            # The rounded stroke should be visible between the page and the
+            # shaded first header where the old mask exposed a hard step.
+            corner = round(4 * ratio)
+            assert frame.pixelColor(corner, corner) not in (page, QColor(pane.colors["hiddenColumnHeader"]))
             header = table.horizontalHeader()
             x = header.sectionViewportPosition(0) + header.sectionSize(0) // 2
             header_image = header.viewport().grab().toImage()
@@ -177,6 +188,7 @@ def test_rounded_transcript_and_hidden_column_shades(tmp_path, monkeypatch):
             assert header_image.pixelColor(x, header.height() // 2) == QColor(pane.colors["hiddenColumnHeader"])
             assert body_image.pixelColor(x, 14) == QColor(pane.colors["hiddenColumn"])
             table.columns.create_menu(0).actions()[0].trigger()
+            table.columns.create_menu(4).actions()[0].trigger()
             assert not table.columns.is_collapsed(0)
             assert table.horizontalHeaderItem(0).text() == "시작"
     finally:

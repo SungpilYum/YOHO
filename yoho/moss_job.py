@@ -59,21 +59,27 @@ def timing_anchor(row, boundary, start):
     return None
 
 
-def merge_window(parts, existing, start, recording_id, block=0, count=None):
+def merge_window(parts, existing, start, recording_id, block=0, count=None, *,
+                 defer_unknown=False, raw_ids=None, strong=None):
     from .diarization import speaker_label
 
     allowed = tuple(speaker_label(index) for index in range(count)) if count is not None else None
     by_raw = {}
     by_global = {}
     boundary = [row for row in existing if row.end > start - 30]
-    known_boundary = [row for row in boundary if row.speaker in allowed] if allowed is not None else []
+    def accepted(label):
+        return label in allowed if allowed is not None else re.fullmatch('[A-Z]+', label)
+
+    known_boundary = [row for row in boundary if accepted(row.speaker)]
     matches = []
+    exact = {}
     for row in parts:
         matched = [old for old in boundary if same_utterance(row, old)]
         matches.append(bool(matched))
-        labels = {old.speaker for old in matched if
-                  (old.speaker in allowed if allowed is not None else re.fullmatch('[A-Z]+', old.speaker))}
-        if not labels and allowed is not None:
+        labels = {old.speaker for old in matched if accepted(old.speaker)}
+        if len(labels) == 1:
+            exact[row.speaker] = exact.get(row.speaker, 0) + 1
+        if not labels and (allowed is not None or defer_unknown):
             label = timing_anchor(row, known_boundary, start)
             if label:
                 labels.add(label)
@@ -86,10 +92,10 @@ def merge_window(parts, existing, start, recording_id, block=0, count=None):
     if has_fixed_labels or (existing and allowed is None):
         mapping = {raw: label for raw, labels in by_raw.items() if len(labels) == 1
                    for label in labels if len(by_global[label]) == 1}
-        if allowed is None:
+        if allowed is None and not defer_unknown:
             for index, raw in enumerate(raw_labels):
                 mapping.setdefault(raw, f'확인 · {block + 1}{speaker_label(index)}')
-        elif len(raw_labels) == count and len(mapping) == count - 1:
+        elif count is not None and len(raw_labels) == count and len(mapping) == count - 1:
             remaining = next(raw for raw in raw_labels if raw not in mapping)
             if remaining not in by_raw:
                 mapping[remaining] = next(label for label in allowed if label not in mapping.values())
@@ -97,13 +103,18 @@ def merge_window(parts, existing, start, recording_id, block=0, count=None):
         mapping = dict(zip(raw_labels, allowed))
     else:
         mapping = {raw: speaker_label(index) for index, raw in enumerate(raw_labels)}
+    if strong is not None:
+        strong.update(raw for raw in mapping if exact.get(raw, 0) >= 2)
     merged = []
     for index, row in enumerate(parts):
         if matches[index] or row.end <= start:
             continue
         # Keep IDs stable when a private partial write becomes a completed block.
         row_id = uuid5(NAMESPACE_URL, f'{recording_id}/{start:.6f}/{row.start:.3f}/{index}').hex
-        merged.append(replace(row, id=row_id, speaker=mapping.get(row.speaker, '미지정' if allowed is not None else UNKNOWN)))
+        if raw_ids is not None:
+            raw_ids[row_id] = row.speaker
+        fallback = '미지정' if allowed is not None or defer_unknown else UNKNOWN
+        merged.append(replace(row, id=row_id, speaker=mapping.get(row.speaker, fallback)))
     return merged
 
 
@@ -171,13 +182,12 @@ def audible_tail(samples, last_end):
 
 
 def transcribe_moss(audio, language, count, hotwords, status, progress, cancel, partial,
-                    resume, execution, profile, key, memory_policy, window_limit=None):
-    import numpy as np
+                    resume, execution, profile, key, memory_policy, window_limit=None, speaker_policy=None):
     from . import moss, moss_mlx
     from .engine import check_cancel
     from .resume import prepare, signature
     from .runtime import device_spec, load_audio
-    from .transcription_language import looks_like_english_only
+    from .speaker_audit import SpeakerAudit, canonical
 
     check_cancel(cancel)
     status('녹음을 읽는 중…')
@@ -208,18 +218,21 @@ def transcribe_moss(audio, language, count, hotwords, status, progress, cancel, 
 
     profile('model_prepare', perf_counter() - started)
     execution('asr', key, device)
-    settings = signature(audio, key, language, count, hotwords, memory_policy=memory_policy)
+    fixed = count if speaker_policy != 'hint' else None
+    settings = signature(audio, key, language, count, hotwords, memory_policy=memory_policy,
+                         speaker_policy=speaker_policy)
     doc = prepare(Transcript(str(audio.resolve()), model=identity, language=language or 'auto',
-                             speaker_mode='auto' if count is None else 'fixed', requested_speakers=count,
+                             speaker_mode='auto' if count is None else 'fixed' if fixed else 'hint',
+                             requested_speakers=count,
                              diarization_model='MOSS', processing_state='transcribing'), settings, resume)
     data = doc.resume_data
     if resume:
         draft_ids = set(data.pop('draft_ids', ()))
         doc.segments = [row for row in doc.segments if row.id not in draft_ids]
-        if count is not None:
+        if fixed is not None:
             from .diarization import speaker_label
 
-            allowed = {speaker_label(index) for index in range(count)}
+            allowed = {speaker_label(index) for index in range(fixed)}
             for row in doc.segments:
                 if row.speaker not in allowed and not row.speaker_edited:
                     row.speaker = '미지정'
@@ -238,11 +251,37 @@ def transcribe_moss(audio, language, count, hotwords, status, progress, cancel, 
     data['windows'] = windows
     if len(windows) > 1:
         status(f'메모리에 맞춰 녹음을 {len(windows)}개 구간으로 처리합니다.')
+    audit = SpeakerAudit(doc, samples, device, fixed, cancel)
+    try:
+        if resume:
+            for index in data['completed']:
+                if str(index) not in audit.windows:
+                    start, end = windows[index]
+                    rows = [row for row in doc.segments if start <= row.start < end and canonical(row.speaker)]
+                    audit.record(index, start, end, rows, rows, {row.id: row.speaker for row in rows}, set())
+        return transcribe_windows(doc, samples, windows, decode, audit, language, count, fixed, speaker_policy,
+                                  hotwords, device, status, progress, cancel, partial)
+    finally:
+        audit.close()
+
+
+def transcribe_windows(doc, samples, windows, decode, audit, language, count, fixed, speaker_policy,
+                       hotwords, device, status, progress, cancel, partial):
+    import numpy as np
+    from . import moss
+    from .engine import check_cancel
+    from .transcription_language import looks_like_english_only
+
+    data = doc.resume_data
+    recording = data['signature']['audio_sha256']
+    duration = data['duration']
     partial(doc)
     index = len(data['completed'])
     saved_draft = None
     while index < len(windows):
         check_cancel(cancel)
+        if audit.poll():
+            partial(doc)
         status('대사와 화자를 함께 처리 중…')
         start, end = windows[index]
         read_start = max(0., start - overlap_length(end - start)) if index else start
@@ -257,10 +296,12 @@ def transcribe_moss(audio, language, count, hotwords, status, progress, cancel, 
 
         def save_draft(raw):
             nonlocal saved_draft
+            if audit.poll():
+                partial(doc)
             parts = parse(raw)
             if not parts or language == 'ko' and looks_like_english_only(parts):
                 return
-            staged = merge_window(parts, doc.segments, start, settings['audio_sha256'], index, count)
+            staged = merge_window(parts, doc.segments, start, recording, index, fixed, defer_unknown=True)
             if staged:
                 until = max(row.end for row in staged)
                 saved_draft = replace(doc, segments=[*doc.segments, *staged], resume_data={
@@ -276,7 +317,8 @@ def transcribe_moss(audio, language, count, hotwords, status, progress, cancel, 
         else:
             exhausted = False
             try:
-                raw = decode(chunk, moss.transcription_prompt(language, count, hotwords), limit, draft)
+                raw = decode(chunk, moss.transcription_prompt(language, count, hotwords,
+                                                               speaker_policy=speaker_policy), limit, draft)
                 parts = parse(raw)
                 last_end = max((row.end - read_start for row in parts), default=0.)
                 repair_language = language == 'ko' and looks_like_english_only(parts)
@@ -284,7 +326,7 @@ def transcribe_moss(audio, language, count, hotwords, status, progress, cancel, 
                     save_draft(raw)
                     status('현재 구간의 대사와 화자를 다시 확인 중…')
                     raw = decode(chunk, moss.transcription_prompt(language, count, hotwords,
-                                 repair=repair_language, complete=True), limit, draft)
+                                 repair=repair_language, complete=True, speaker_policy=speaker_policy), limit, draft)
                     parts = parse(raw)
                     if language == 'ko' and looks_like_english_only(parts):
                         raise WindowOutputError('MOSS에서 한국어 전사 결과를 확인하지 못했습니다.')
@@ -303,16 +345,24 @@ def transcribe_moss(audio, language, count, hotwords, status, progress, cancel, 
                 status(f'메모리 부족으로 남은 녹음을 더 작은 구간으로 처리합니다. 전체 {len(windows)}개 구간')
                 partial(saved_draft if saved_draft is not None else doc)
                 continue
-        doc.segments.extend(merge_window(parts, doc.segments, start, settings['audio_sha256'], index, count))
+        audit.poll()
+        raw_ids, strong = {}, set()
+        rows = merge_window(parts, doc.segments, start, recording, index, fixed, defer_unknown=True,
+                            raw_ids=raw_ids, strong=strong)
+        doc.segments.extend(rows)
+        audit.record(index, start, end, parts, rows, raw_ids, strong)
         data['completed'].append(index)
         data['until'] = end
         doc.detected_speakers = len({row.speaker for row in doc.segments if re.fullmatch('[A-Z]+', row.speaker)})
         status('완료한 구간을 저장 중…')
         partial(doc)
+        audit.poll()
         saved_draft = None
         progress(min(99, round(end * 100 / duration)))
         index += 1
     doc.segments.sort(key=lambda row: row.start)
+    audit.finish(status, partial)
+    doc.detected_speakers = len({row.speaker for row in doc.segments if re.fullmatch('[A-Z]+', row.speaker)})
     doc.processing_state = 'complete'
     data['complete'] = True
     progress(100)

@@ -73,7 +73,28 @@ def job_fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(moss_job, 'available_bytes', lambda _: 10**10)
     monkeypatch.setattr(moss_job, 'estimate_window', lambda *_: 90)
     monkeypatch.setattr(moss_job, 'release_scratch', lambda *_: None)
+    monkeypatch.setattr('yoho.speaker_audit.model_path', lambda: tmp_path)
     return audio
+
+
+def test_expected_two_keeps_eight_labels_and_hard_limit_does_not(job_fixture, monkeypatch):
+    raw = ''.join(f'[{i*8}][S{i+1:02}]한국어 대화 음성입니다[{(i+1)*8}]' for i in range(8))
+    prompts = []
+
+    def decode(_model, _tok, _processor, _samples, prompt, *_):
+        prompts.append(prompt)
+        return raw
+
+    monkeypatch.setattr('yoho.moss_job.decode_torch', decode)
+    common = (job_fixture, 'ko', 2, '', lambda _: None, lambda _: None, Event(), lambda _: None,
+              None, lambda *_: None, lambda *_: None, 'moss', 'stable')
+    hinted = transcribe_moss(*common, speaker_policy='hint')
+    fixed = transcribe_moss(*common, speaker_policy='fixed')
+    assert 'This is an estimate' in prompts[0] and 'There are exactly' in prompts[1]
+    assert hinted.detected_speakers == 8 and hinted.speaker_mode == 'hint'
+    assert fixed.detected_speakers == 2 and fixed.speaker_mode == 'fixed'
+    assert hinted.resume_data['signature']['speaker_policy'] == 'hint'
+    assert 'speaker_policy' not in fixed.resume_data['signature']
 
 
 def test_oom_resplits_with_only_moss_and_committable_windows(job_fixture, monkeypatch):

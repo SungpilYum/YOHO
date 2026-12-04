@@ -12,7 +12,7 @@ from yoho.preferences import Preferences
 def test_edit_and_segment_seek(tmp_path):
     app = QApplication.instance() or QApplication([])
     window = MainWindow(preferences=Preferences())
-    assert window.speaker_mode.currentData() == "fixed"
+    assert window.speaker_mode.currentData() == "hint"
     assert window.speaker_count.isEnabled()
     assert window.speaker_count.value() == 2
     window.speaker_mode.setCurrentIndex(1)
@@ -38,12 +38,13 @@ def test_edit_and_segment_seek(tmp_path):
     window.close()
 
 
-def test_transcription_receives_auto_or_explicit_count(monkeypatch, tmp_path):
+def test_transcription_receives_auto_hint_or_limit(monkeypatch, tmp_path):
     app = QApplication.instance() or QApplication([])
     window = MainWindow(preferences=Preferences())
     window.doc = Transcript(str(tmp_path / "audio.wav"))
     received = []
-    monkeypatch.setattr("yoho.app.engine.transcribe_session", lambda *args, **kwargs: received.append(kwargs["num_speakers"]))
+    monkeypatch.setattr("yoho.app.engine.transcribe_session",
+                        lambda *args, **kwargs: received.append((kwargs["num_speakers"], kwargs["speaker_policy"])))
     worker = SimpleNamespace(status=SimpleNamespace(emit=lambda _: None),
         progress=SimpleNamespace(emit=lambda _: None), speaker_progress=SimpleNamespace(emit=lambda *_: None),
         execution=SimpleNamespace(emit=lambda *_: None),
@@ -54,7 +55,10 @@ def test_transcription_receives_auto_or_explicit_count(monkeypatch, tmp_path):
     window.speaker_mode.setCurrentIndex(1)
     window.speaker_count.setValue(3)
     window.start_transcription()
-    assert received == [None, 3]
+    window.preferences.limit_speakers = True
+    window.set_speaker_auto(False)
+    window.start_transcription()
+    assert received == [(None, 'auto'), (3, 'hint'), (3, 'fixed')]
     window.close()
 
 

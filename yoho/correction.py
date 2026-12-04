@@ -1,9 +1,9 @@
 """Spreadsheet-like correction, restricted to speaker/content/expression cells."""
 from PySide6.QtCore import Qt, QEvent, QTimer, QPersistentModelIndex, QRectF
 from shiboken6 import isValid
-from PySide6.QtGui import QColor, QPainterPath, QRegion, QTextCursor, QTextOption
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QTextCursor, QTextOption
 from PySide6.QtWidgets import (QTableWidget, QStyledItemDelegate, QAbstractItemDelegate,
-    QPlainTextEdit, QComboBox, QApplication, QAbstractItemView, QHeaderView)
+    QPlainTextEdit, QComboBox, QApplication, QAbstractItemView, QHeaderView, QVBoxLayout, QWidget)
 
 EDIT_COLUMNS = (2, 3, 4)
 
@@ -83,29 +83,58 @@ class CorrectionHeader(QHeaderView):
         painter.restore()
 
 
+class TranscriptOutline(QWidget):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+    def set_colors(self, background, stroke):
+        self.background = QColor(background)
+        self.stroke = QColor(stroke)
+        self.update()
+
+    def paintEvent(self, _event):
+        bounds = QRectF(self.rect())
+        outline = QPainterPath()
+        outline.addRoundedRect(bounds.adjusted(.5, .5, -.5, -.5), 12, 12)
+        outside = QPainterPath()
+        outside.addRect(bounds)
+        outside.addPath(outline)
+        # Native table children paint rectangular backgrounds. Finish the shared
+        # edge above them without clipping the outline or intercepting input.
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.fillPath(outside, self.background)
+            painter.setPen(QPen(self.stroke, 1))
+            painter.drawPath(outline)
+
+
+class TranscriptFrame(QWidget):
+    def __init__(self, table, colors):
+        super().__init__()
+        table.setObjectName("workbenchTranscript")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(1, 1, 1, 1)
+        layout.addWidget(table)
+        self.outline = TranscriptOutline(self)
+        self.set_colors(colors)
+
+    def set_colors(self, colors):
+        self.outline.set_colors(colors["window"], colors["tableBorder"])
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.outline.setGeometry(self.rect())
+
+
 class CorrectionTable(QTableWidget):
     def __init__(self, window):
         super().__init__(0, 5)
         self.window = window
-        self.frame_radius = 0
         self.setHorizontalHeader(CorrectionHeader(self))
         self.setTabKeyNavigation(False)
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self._zoom_delta = 0
-
-    def set_frame_radius(self, radius):
-        self.frame_radius = radius
-        self.update_frame_mask()
-
-    def update_frame_mask(self):
-        frame = QPainterPath()
-        frame.addRoundedRect(QRectF(self.rect()), self.frame_radius, self.frame_radius)
-        self.setMask(QRegion(frame.toFillPolygon().toPolygon()))
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        if self.frame_radius:
-            self.update_frame_mask()
 
     def capture_anchor(self):
         row = self.currentRow()

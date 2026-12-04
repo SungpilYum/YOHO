@@ -17,7 +17,7 @@ def test_default_preset_reaches_the_transcription_call(tmp_path,monkeypatch):
     w=MainWindow(preferences=prefs)
     settings=SettingsDialog(prefs)
     assert not settings.value().expressions and not settings.filler_parentheses.isChecked()
-    assert w.speaker_mode.currentData()=='fixed' and w.speaker_count.value()==2
+    assert w.speaker_mode.currentData()=='hint' and w.speaker_count.value()==2
     w.doc=Transcript(str(tmp_path/'recording.wav')); w.set_doc()
     received=[]
     monkeypatch.setattr(engine,'transcribe_session',lambda *a,**kw:received.append(kw))
@@ -27,7 +27,7 @@ def test_default_preset_reaches_the_transcription_call(tmp_path,monkeypatch):
         cancel=Event())
     monkeypatch.setattr(w,'launch',lambda action,handler:action(worker))
     w.start_transcription()
-    assert received[0]['num_speakers']==2
+    assert received[0]['num_speakers']==2 and received[0]['speaker_policy']=='hint'
     assert received[0]['expressions'] is False and received[0]['language']=='ko'
     assert settings.value().memory_policy == 'stable'
     settings.close(); w.dirty=False; w.close()

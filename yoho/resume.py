@@ -3,7 +3,7 @@ from copy import deepcopy
 from .workspace import fingerprint
 
 
-def signature(audio,key,language,count,hotwords,*,memory_policy=None):
+def signature(audio,key,language,count,hotwords,*,memory_policy=None,speaker_policy=None):
     from .engine import MODEL_REVISION as whisper
     from .moss import MODEL_REVISION as moss
     from .moss_mlx import MODEL_REVISION as mlx
@@ -13,6 +13,8 @@ def signature(audio,key,language,count,hotwords,*,memory_policy=None):
         'speakers':count,'hotwords':hotwords}
     if memory_policy is not None:
         value.update(format=2, memory_policy=memory_policy)
+    if speaker_policy == 'hint':
+        value['speaker_policy'] = speaker_policy
     return value
 
 
@@ -49,7 +51,18 @@ def checkpoint_position(doc):
     windows = data.get('windows') or ()
     coverage = length(completed_ranges(doc)) if windows else 0
     # A saved window is a restart point even when an older draft reached farther.
-    return bool(data.get('complete')), coverage, data.get('until', 0), len(doc.segments), len(windows)
+    return (bool(data.get('complete')), coverage, int(data.get('speaker_revision', 0)),
+            data.get('until', 0), len(doc.segments), len(windows))
+
+
+def remap_speaker_evidence(data, id_map):
+    evidence = data.get('speaker_audit', {})
+    for window in evidence.get('windows', {}).values():
+        for group in window['groups'].values():
+            group['ids'] = [id_map.get(key, key) for key in group['ids']]
+    for window in evidence.get('report', {}).get('windows', ()):
+        for correction in window.get('corrections', ()):
+            correction[0] = id_map.get(correction[0], correction[0])
 
 
 def recover_progress(doc,path,identity):
@@ -71,6 +84,7 @@ def recover_progress(doc,path,identity):
         latest.resume_data['revision_id_map']=id_map
         if 'draft_ids' in latest.resume_data:
             latest.resume_data['draft_ids']=[id_map.get(key,key) for key in latest.resume_data['draft_ids']]
+        remap_speaker_evidence(latest.resume_data, id_map)
     old={s.id:s for s in doc.segments}
     for segment in latest.segments:
         if segment.id in old:merge(segment,old[segment.id])

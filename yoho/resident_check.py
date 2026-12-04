@@ -75,6 +75,10 @@ def run(audio, root, report):
             assert service.process.pid == pid and service.process.is_alive()
             assert worker.job_info['moss_model_loads'] == 1
             assert window.doc.resume_data['complete'] and window.doc.detected_speakers == 2
+            assert window.doc.speaker_mode == 'hint'
+            audit = window.speaker_report()
+            assert audit and audit['available'] and not audit['failed'] and audit['samples'] > 0, audit
+            assert not window.audit_action.isVisible()
             assert len(window.doc.resume_data['windows']) == 1 and window.doc.diarization_model == 'MOSS'
             assert window.transcript_state.isHidden() and window.table.isVisible()
             text = [row.text for row in window.doc.segments]
@@ -99,6 +103,13 @@ def run(audio, root, report):
         # Ensure the transfer is self-contained apart from the colocated recording.
         assert window.workspace.save_copy(transfer)
         assert window.workspace.store.load(transfer)[0].segments[0].text == 'Full에서 교정한 내용'
+        from .speaker_report_ui import SpeakerReportDialog
+        preferences.developer_mode = True
+        window.update_transcription_tools()
+        assert window.audit_action.isVisible()
+        details = SpeakerReportDialog(window, audit)
+        assert details.table.rowCount() == 1
+        details.close()
         switched = False
         if os.environ.get('YOHO_RESIDENT_CHECK_SWITCH') == '1':
             from .startup import ensure_model
@@ -114,6 +125,7 @@ def run(audio, root, report):
                       transfer=str(transfer), original_audio=str(old_audio), shutdown_clean=True,
                       waveform=True, progress_card_visibility=True, font=FONT_FAMILY, rounded_speaker_control=True,
                       active_model_and_device_visible=True,
+                      offline_speaker_audit=True, developer_details_available=True, expected_count_is_hint=True,
                       new_work_action=True, wide_round_logo=True, moss_speaker_labels=True,
                       model_switch_prepared=switched)
     except Exception:

@@ -24,7 +24,7 @@ def register_fonts():
 
 PALETTES = {
     "light": dict(
-        window="#FFFAF7", rail="#FFF2E9", surface="#FFFEFC", line="#E9D9D0",
+        window="#FFFAF7", rail="#FFF2E9", surface="#FFFEFC", line="#E9D9D0", tableBorder="#D5BEB2",
         text="#392B25", muted="#746257", selected="#FFE4D0", hover="#FFF0E5",
         edit="#FFF2E7", playing="#E4F5F0", accent="#B44A18", pressed="#893711",
         hiddenColumn="#FFF5ED", hiddenColumnHeader="#FFF9F3",
@@ -33,7 +33,7 @@ PALETTES = {
         wave_played="#E77A32", wave_remaining="#E6D4C7",
     ),
     "dark": dict(
-        window="#0D1428", rail="#111B34", surface="#16213B", line="#304263",
+        window="#0D1428", rail="#111B34", surface="#16213B", line="#304263", tableBorder="#526789",
         text="#ECF3FF", muted="#AABBD7", selected="#21385E", hover="#1E2F51",
         edit="#202F53", playing="#174046", accent="#445BD0", pressed="#3246AD",
         hiddenColumn="#253756", hiddenColumnHeader="#304765",
@@ -133,6 +133,7 @@ QToolButton#numberStep:hover {background:$hover;}
 QToolButton#numberStep:pressed {background:$selected;}
 QToolButton#numberStep:focus {border-color:$focus;}
 QListWidget,QTableWidget,QTreeWidget {background:$surface;color:$text;border:1px solid $line;border-radius:12px;outline:0;}
+QTableWidget#workbenchTranscript {border:0;border-radius:0;}
 QListWidget::item {padding:12px 16px;border-bottom:1px solid $line;}
 QListWidget::item:hover {background:$hover;}
 QListWidget::item:selected {background:$selected;color:$text;}

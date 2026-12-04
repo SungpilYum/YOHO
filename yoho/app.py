@@ -104,16 +104,17 @@ class MainWindow(QMainWindow):
         drop.addLayout(choose)
         layout.addWidget(self.drop_zone)
         flow = QHBoxLayout()
-        speaker_label = QLabel("화자 수")
-        flow.addWidget(speaker_label)
+        self.speaker_count_label = QLabel("예상 화자 수")
+        flow.addWidget(self.speaker_count_label)
         self.speaker_mode = QComboBox()
         self.speaker_mode.addItem("자동 감지", "auto")
-        self.speaker_mode.addItem("인원 지정", "fixed")
+        self.speaker_mode.addItem("예상 화자 수", "hint")
+        self.speaker_mode.addItem("최대 인원 제한", "fixed")
         self.speaker_mode.hide()  # Stable mode values retained for saved work.
         self.speaker_auto = QCheckBox("자동")
         self.speaker_auto.setObjectName('speakerAuto')
         self.speaker_auto.setToolTip('켜면 녹음에서 화자 수를 자동으로 감지합니다.')
-        self.speaker_auto.toggled.connect(lambda auto:self.speaker_mode.setCurrentIndex(self.speaker_mode.findData('auto' if auto else 'fixed')))
+        self.speaker_auto.toggled.connect(self.set_speaker_auto)
         self.speaker_count = QSpinBox()
         self.speaker_count.setRange(1, 50)
         self.speaker_count.setValue(2)
@@ -123,7 +124,7 @@ class MainWindow(QMainWindow):
         flow.addWidget(self.speaker_count)
         flow.addWidget(self.speaker_auto)
         self.speaker_mode.currentIndexChanged.connect(self.update_speaker_options)
-        self.speaker_mode.setCurrentIndex(self.speaker_mode.findData("fixed"))
+        self.set_speaker_auto(False)
         flow.addStretch()
         self.action_layout=QBoxLayout(QBoxLayout.Direction.LeftToRight)
         self.action_layout.addLayout(flow)
@@ -284,12 +285,18 @@ class MainWindow(QMainWindow):
         layout.addWidget(button)
         return button
 
+    def set_speaker_auto(self, automatic):
+        mode = 'auto' if automatic else 'fixed' if self.preferences.limit_speakers else 'hint'
+        self.speaker_mode.setCurrentIndex(self.speaker_mode.findData(mode))
+        self.update_speaker_options()
+
     def update_speaker_options(self):
-        fixed = self.speaker_mode.currentData() == "fixed"
+        mode = self.speaker_mode.currentData()
         blocker = QSignalBlocker(self.speaker_auto)
-        self.speaker_auto.setChecked(not fixed)
+        self.speaker_auto.setChecked(mode == 'auto')
+        self.speaker_count_label.setText("최대 화자 수" if mode == 'fixed' else "예상 화자 수")
         self.speaker_count.setVisible(not self.light)
-        self.speaker_count.setEnabled(self.worker is None and fixed)
+        self.speaker_count.setEnabled(self.worker is None and mode != 'auto')
 
     def transcript_font_size(self, column):
         return self.preferences.transcript_font_px - (0 if column == 3 else 3 if column in (0,1) else 2)
@@ -415,8 +422,8 @@ class MainWindow(QMainWindow):
         self.names_btn.setEnabled(bool(self.doc.segments) and self.worker is None)
         self.expressions_btn.setEnabled(bool(self.doc.segments) and self.worker is None)
         self.playback.setVisible(True)
-        if self.doc.speaker_mode in ("auto", "fixed"):
-            self.speaker_mode.setCurrentIndex(0 if self.doc.speaker_mode == "auto" else 1)
+        if self.doc.speaker_mode in ("auto", "fixed", "hint"):
+            self.set_speaker_auto(self.doc.speaker_mode == "auto")
             if self.doc.requested_speakers is not None:
                 self.speaker_count.setValue(self.doc.requested_speakers)
         self.dirty = False
@@ -559,11 +566,13 @@ class MainWindow(QMainWindow):
             order = {segment_id: index for index, segment_id in enumerate(current)}
             incoming.segments.sort(key=lambda segment: order.get(segment.id, len(order)))
         if incoming.resume_data and self._retranscription_map:
+            from .resume import remap_speaker_evidence
             incoming.resume_data['revision_id_map']={**incoming.resume_data.get('revision_id_map',{}),**self._retranscription_map}
             if 'draft_ids' in incoming.resume_data:
                 incoming.resume_data['draft_ids']=[self._retranscription_map.get(key,key) for key in incoming.resume_data['draft_ids']]
             raw=incoming.resume_data.get('raw_speakers',{})
             raw.update({old:raw[new] for new,old in self._retranscription_map.items() if new in raw})
+            remap_speaker_evidence(incoming.resume_data, self._retranscription_map)
         if self.doc:
             incoming.speaker_names.update(self.doc.speaker_names)
         if incoming.detected_speakers is not None and any(s.speaker_edited for s in incoming.segments):
@@ -896,7 +905,8 @@ class MainWindow(QMainWindow):
             return
         if has_previous_work and self.workspace.path is not None:
             if not self.workspace.new_work():return
-        count = self.speaker_count.value() if self.speaker_mode.currentData() == "fixed" else None
+        mode = self.speaker_mode.currentData()
+        count = self.speaker_count.value() if mode != 'auto' else None
         audio, pref = Path(self.doc.audio_path), self.preferences
         self.doc = Transcript(str(audio), language=pref.language or "auto", processing_state="transcribing")
         for old in previous.values():
@@ -905,13 +915,13 @@ class MainWindow(QMainWindow):
         self._retranscription_edits=previous
         self._retranscription_map={}
         self._next_transcription_config=dict(audio=str(audio),key=pref.engine,language=pref.language,num_speakers=count,
-            hotwords=pref.hotwords,expressions=False,resume=None,memory_policy=pref.memory_policy)
+            hotwords=pref.hotwords,expressions=False,resume=None,memory_policy=pref.memory_policy,speaker_policy=mode)
         self.workspace.mark(data=True)
         self.workspace.save_now()
         self.launch(lambda w: engine.transcribe_session(audio, key=pref.engine, language=pref.language,
             status=w.status.emit, progress=w.progress.emit, cancel=w.cancel,
             speaker_progress=w.speaker_progress.emit, execution=w.execution.emit,
-            num_speakers=count, hotwords=pref.hotwords, expressions=False, memory_policy=pref.memory_policy,
+            num_speakers=count, hotwords=pref.hotwords, expressions=False, memory_policy=pref.memory_policy, speaker_policy=mode,
             partial=getattr(w, "publish", lambda _: None)), self.transcribed)
 
     def resume_transcription(self):
@@ -942,7 +952,7 @@ class MainWindow(QMainWindow):
         self._retranscription_map={}
         config=dict(audio=self.doc.audio_path,key=signature['engine'],language=signature['language'],
             num_speakers=signature['speakers'],hotwords=signature['hotwords'],expressions=False,
-            resume=deepcopy(self.doc),memory_policy=signature['memory_policy'])
+            resume=deepcopy(self.doc),memory_policy=signature['memory_policy'],speaker_policy=signature.get('speaker_policy'))
         self._next_transcription_config=config
         self.doc.processing_state='transcribing';self.refresh_count()
         self.launch(lambda w:engine.transcribe_session(Path(config['audio']),**{k:v for k,v in config.items() if k!='audio'},
@@ -965,7 +975,9 @@ class MainWindow(QMainWindow):
     def transcribed(self, doc):
         self.apply_partial(doc)
         message = '전사 완료 · 화자는 직접 지정할 수 있습니다.' if doc.detected_speakers is None else f'전사 완료 · 화자 {doc.detected_speakers}명'
-        if doc.requested_speakers is not None and doc.requested_speakers != doc.detected_speakers:
+        if doc.speaker_mode == 'hint':
+            message = f'전사 완료 · 예상 {doc.requested_speakers}명 · 결과 {doc.detected_speakers}명'
+        elif doc.requested_speakers is not None and doc.requested_speakers != doc.detected_speakers:
             message += f" 지정한 {doc.requested_speakers}명과 감지 인원이 다릅니다."
         if "구간 복구" in doc.model:
             message += " 일부 구간은 동봉 보조 전사로 복구했습니다. 원음을 확인하세요."
@@ -1001,7 +1013,7 @@ class MainWindow(QMainWindow):
             "language": self.preferences.language, "expressions": self.preferences.expressions,
             "filler_parentheses": self.preferences.filler_parentheses,
             "speaker_mode": self.speaker_mode.currentData(),
-            "speakers": self.speaker_count.value() if self.speaker_mode.currentData() == "fixed" else None}
+            "speakers": self.speaker_count.value() if self.speaker_mode.currentData() != "auto" else None}
         if result_handler.__name__=='transcribed' and self.workspace.path is not None:
             from .transcription_process import TranscriptionWorker
             self.worker=TranscriptionWorker(self._next_transcription_config,str(self.workspace.path)+'.progress.json',self,

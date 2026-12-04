@@ -119,7 +119,7 @@ def model_valid(component):
 
 def ensure_models(python, expressions=False):
     lock = json.loads((ROOT / 'models.lock.json').read_text(encoding='utf-8'))
-    keys = ['turbo', 'moss'] + (['sensevoice', 'qwen3'] if expressions else [])
+    keys = ['turbo', 'moss', 'diarization'] + (['sensevoice', 'qwen3'] if expressions else [])
     if sys.platform == 'darwin' and platform.machine() == 'arm64':
         keys.append('moss-mlx')
     prepared = set()

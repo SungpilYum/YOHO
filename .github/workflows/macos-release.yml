@@ -5,7 +5,7 @@ on:
       release_tag:
         description: Existing Mac release tag pointing to this commit
         required: true
-        default: v0.12.2-macos.1
+        default: v0.12.3-macos
       draft_release:
         description: Keep the verified package in a draft GitHub release
         type: boolean
@@ -88,7 +88,8 @@ jobs:
         if: ${{ !inputs.whisper_profile_only }}
         shell: bash
         run: |
-          .yoho-env/cpu/bin/python scripts/macos_release.py verify dist/releases-macos/YOHO-0.12.2-macOS-AppleSilicon.dmg
+          version="$(python -c 'import yoho; print(yoho.__version__)')"
+          .yoho-env/cpu/bin/python scripts/macos_release.py verify "dist/releases-macos/YOHO-$version-macOS-AppleSilicon.dmg"
       - name: Retain small test reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -120,4 +121,5 @@ jobs:
           if [ "$DRAFT_RELEASE" = true ]; then
             flags+=(--draft)
           fi
-          gh release create "$RELEASE_TAG" dist/releases-macos/* --verify-tag --prerelease --latest=false "${flags[@]}" --title "YOHO 0.12.2 · Mac Apple Silicon" --notes-file docs/INSTALL-MACOS.md
+          version="$(python -c 'import yoho; print(yoho.__version__)')"
+          gh release create "$RELEASE_TAG" dist/releases-macos/* --verify-tag --prerelease --latest=false "${flags[@]}" --title "YOHO $version · Mac Apple Silicon" --notes-file docs/INSTALL-MACOS.md

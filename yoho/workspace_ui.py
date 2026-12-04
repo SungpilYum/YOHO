@@ -350,7 +350,7 @@ class WorkspaceController(QObject):
         def number(value,default=0):return value if type(value) is int else default
         try:
             mode=view.get('speaker_mode')
-            if mode in ('auto','fixed'):self.window.speaker_mode.setCurrentIndex(self.window.speaker_mode.findData(mode))
+            if mode in ('auto','fixed','hint'):self.window.set_speaker_auto(mode=='auto')
             count=view.get('speaker_count')
             if type(count) is int:self.window.speaker_count.setValue(max(1,min(50,count)))
             cell=view.get('cell',{})

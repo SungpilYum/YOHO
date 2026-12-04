@@ -88,10 +88,13 @@ def window_groups(windows, batch_size):
                                   for start in range(1, len(windows), batch_size)]
 
 
-def transcription_prompt(language, num_speakers=None, hotwords='', repair=False, complete=False):
+def transcription_prompt(language, num_speakers=None, hotwords='', repair=False, complete=False, *, speaker_policy=None):
     from .transcription_language import language_instruction
     prompt = DEFAULT_PROMPT + language_instruction(language)
-    if num_speakers:
+    if num_speakers and speaker_policy == 'hint':
+        prompt += (f" Around {num_speakers} speakers are expected. This is an estimate. "
+                   "Give each distinct voice its own speaker ID, including any additional speakers you hear.")
+    elif num_speakers:
         prompt += f" There are exactly {num_speakers} speakers in this recording."
     if hotwords:
         prompt += " Vocabulary (use only if heard): " + hotwords[:2000]
@@ -105,10 +108,10 @@ def transcription_prompt(language, num_speakers=None, hotwords='', repair=False,
 def transcribe(audio, language, num_speakers, hotwords, status, progress, cancel,
                partial=lambda _: None, resume=None, speaker_progress=None,
                execution=lambda *_: None, profile=lambda *_: None, key='moss', memory_policy='stable',
-               window_limit=None):
+               window_limit=None, speaker_policy=None):
     from .moss_job import transcribe_moss
     return transcribe_moss(audio, language, num_speakers, hotwords, status, progress, cancel,
-                           partial, resume, execution, profile, key, memory_policy, window_limit)
+                           partial, resume, execution, profile, key, memory_policy, window_limit, speaker_policy)
 
 
 def prepare_model(device, dtype, report=lambda *_: None):

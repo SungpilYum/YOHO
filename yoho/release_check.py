@@ -56,7 +56,7 @@ def exercise(audio, report):
     original_speaker = w.doc.segments[0].speaker
     assert w.close()
 
-    shell = Workbench(preferences=Preferences(engine=key, language='en'), workspace_root=root)
+    shell = Workbench(preferences=Preferences(engine=key, language='en', limit_speakers=True), workspace_root=root)
     shell.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
     shell.show()
     assert shell.load_path(audio)
@@ -68,6 +68,8 @@ def exercise(audio, report):
     w.workspace.resume_button.click()
     wait(app, lambda: w.workspace.path == work_path and not w.workspace.suspended)
     before = w.doc.resume_data['completed'][:]
+    before_audit = w.doc.resume_data.get('speaker_audit', {}).get('windows', {})
+    assert before_audit, 'Completed MOSS windows must preserve speaker audit inputs'
     original = next(segment for segment in w.doc.segments if segment.id == edited_id)
     assert original.text == '사용자가 이미 고친 대화' and original.speaker == original_speaker
     assert w.table.isVisible() and w.resume_strip.resume.isEnabled() and w.worker is None
@@ -92,6 +94,8 @@ def exercise(audio, report):
     wait(app, lambda: w.worker is None, timeout=240)
     assert not errors and w.doc.resume_data['complete'] and w.resume_strip.isHidden()
     assert {segment.speaker for segment in w.doc.segments} <= {'A', 'B', '미지정'}
+    audit = w.doc.resume_data['speaker_audit']['report']
+    assert audit['available'] and not audit['failed'] and audit['samples'] > 0
     assert not phases
     assert '예상' not in w.timing_caption.text()
     corrected=next(s for s in w.doc.segments if s.id==edited_id)
@@ -123,7 +127,8 @@ def exercise(audio, report):
         'ai_base_edit_replaces_user':True,'speaker_phases':phases,
         'recovered_transcript_visible':True,'saved_speakers_visible':True,
         'resumed_with_remaining_rings':True,'shown_window_numbers':[index+1 for index in remaining],
-        'live_completed_rows':True,'open_editor_preserved':True,'fixed_speakers_limited':True}
+        'live_completed_rows':True,'open_editor_preserved':True,'fixed_speakers_limited':True,
+        'speaker_audit_recovered':True,'speaker_audit_samples':audit['samples']}
     assert shell.close()
     report.write_text(json.dumps(result,indent=2),encoding='utf-8')
 

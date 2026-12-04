@@ -245,9 +245,10 @@ class TranscriptionState(QFrame):
                 f'{{background:{bg};}}')
         self.data = data
         self.stage = stage
-        self.heading.setText('이어서 전사 중' if resuming else '전사 중')
+        self.heading.setText('화자 연결 중' if data.get('asr_complete') else '이어서 전사 중' if resuming else '전사 중')
         completed, total = self.rings.set_progress(data, theme, first_window, max_width=216 if compact else 480)
-        self.detail.setText(f'{completed}/{total} 구간 완료' if total > 1 else '녹음 전체 처리 중')
+        self.detail.setText('전사 완료' if data.get('asr_complete') else
+                            f'{completed}/{total} 구간 완료' if total > 1 else '녹음 전체 처리 중')
         windows = data.get('windows') or ()
         duration = data.get('duration', 0)
         done = length(windows[index] for index in completed_window_indices(data)) if windows else data.get('until', 0)
@@ -320,9 +321,11 @@ class ResumeStrip(QFrame):
         self.show()
 
     def show_running(self, data, theme, first_window, *, stopping, resuming):
-        self.heading.setText('중단 중…' if stopping else '이어서 전사 중' if resuming else '전사 중')
+        self.heading.setText('중단 중…' if stopping else '화자 연결 중' if data.get('asr_complete')
+                             else '이어서 전사 중' if resuming else '전사 중')
         completed, total = self.rings.set_progress(data, theme, first_window)
-        detail = f'전체 {completed}/{total} 구간 완료' if total > 1 else '완료된 대사까지 표시 중'
+        detail = '전사 완료' if data.get('asr_complete') else (
+            f'전체 {completed}/{total} 구간 완료' if total > 1 else '완료된 대사까지 표시 중')
         self.detail.setText(detail)
         self.rings.show()
         self.resume.hide()

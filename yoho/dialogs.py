@@ -38,6 +38,13 @@ class SettingsDialog(QDialog):
         self.memory_policy.setEnabled(preferences.engine != 'turbo')
         if not light:
             form.addRow('MOSS 메모리 사용', self.memory_policy)
+        self.limit_speakers = QCheckBox('입력한 화자 수를 상한으로 적용')
+        self.limit_speakers.setChecked(preferences.limit_speakers)
+        self.developer_mode = QCheckBox('전사 도구에 화자 점검 상세 결과 표시')
+        self.developer_mode.setChecked(preferences.developer_mode)
+        if not light:
+            form.addRow('최대 인원 제한', self.limit_speakers)
+            form.addRow('개발자 모드', self.developer_mode)
         self.language = QComboBox()
         for label, code in [("한국어", "ko"), ("영어", "en"), ("자동", "")]:
             self.language.addItem(label, code)
@@ -97,7 +104,8 @@ class SettingsDialog(QDialog):
             hotwords=self.hotwords.toPlainText().strip()[:2000], playback_rate=self.rate.currentData(),
             expressions=self.expression_preference, filler_parentheses=self.filler_parentheses.isChecked(),
             transcript_font_px=self.transcript_font_px, layout_density=self.layout_density,
-            theme=self.theme.currentData(), **self.colors)
+            theme=self.theme.currentData(), limit_speakers=self.limit_speakers.isChecked(),
+            developer_mode=self.developer_mode.isChecked(), **self.colors)
 
 
 class SpeakerNamesDialog(QDialog):

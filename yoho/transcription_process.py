@@ -75,7 +75,7 @@ def transcribe_job(config, events, cancel, checkpoint, *, read_ack=None, report_
                     execution=lambda *value: events.put(('execution', value)),
                     whisper_device='cpu' if whisper_cpu_retry else prepared_device if config['key'] == 'turbo' else None,
                     cancel=cancel,partial=publish,**({'resume':current} if current and current.resume_data else {}),
-                    **{key: config[key] for key in ('memory_policy', 'window_limit') if key in config})
+                    **{key: config[key] for key in ('memory_policy', 'window_limit', 'speaker_policy') if key in config})
                 publish(doc)
                 info = None
                 if report_cache:

@@ -26,6 +26,8 @@ class Preferences:
     dark_ai: str = '#e6edf3'
     dark_user: str = '#7db7ff'
     memory_policy: str = 'stable'
+    limit_speakers: bool = False
+    developer_mode: bool = False
 
     @staticmethod
     def path():
@@ -57,6 +59,9 @@ class Preferences:
                 p.layout_density = 'standard'
             if p.memory_policy not in ('stable', 'maximum'):
                 p.memory_policy = 'stable'
+            for name in ('limit_speakers', 'developer_mode'):
+                if type(getattr(p, name)) is not bool:
+                    setattr(p, name, False)
             return p
         except (OSError, ValueError, TypeError):
             return cls()

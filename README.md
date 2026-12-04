@@ -10,7 +10,7 @@
 
 ## 설치파일 다운로드 (Windows CPU / NVIDIA GPU)
 
-[Windows NVIDIA GPU 0.12.2 설치본](https://github.com/SungpilYum/YOHO/releases/tag/v0.12.2-windows-gpu.1) · [Windows CPU 0.12.1 설치본](https://github.com/SungpilYum/YOHO/releases/tag/v0.12.1-windows)
+[Windows NVIDIA GPU 0.12.3 설치본](https://github.com/SungpilYum/YOHO/releases/tag/v0.12.3-windows-gpu) · [Windows CPU 0.12.3 설치본](https://github.com/SungpilYum/YOHO/releases/tag/v0.12.3-windows)
 
 GPU 없는 PC는 CPU용, 지원되는 NVIDIA GPU가 있는 PC는 GPU용을 선택하세요. Python·Git·모델을 따로 설치하지 않아도 됩니다. 선택한 설치본의 EXE와 같은 이름으로 시작하는 BIN 파일을 **모두 같은 폴더에** 받은 뒤 EXE를 실행하세요. 두 설치본 중 하나만 설치하면 됩니다. 설치 후에는 인터넷 없이 작동합니다.
 
@@ -20,12 +20,13 @@ GPU 없는 PC는 CPU용, 지원되는 NVIDIA GPU가 있는 PC는 GPU용을 선�
 - 새 설치본에서 `설정 → 화면 배치 → 작은 화면`으로 여백과 버튼을 줄일 수 있습니다. 축어록 행 높이는 글자 크기와 줄 수에 맞춰 바뀝니다.
 - 라이트/다크 모드와 모드별 AI·사용자 글자색을 저장할 수 있습니다.
 - 전사 중 자동 저장합니다. 이전 작업을 열면 저장된 대사, 화자와 사용자 수정본이 바로 표시됩니다. 0.12.2의 **완료된 구간 보기**에서는 새로 저장된 구간이 계속 추가됩니다. 진행 화면에서 현재 실행 모델·장치와 처리 단계를 확인할 수 있습니다.
-- 0.12.2부터는 화자 수를 지정한 MOSS 분할 전사에서도 지정한 인원만큼 화자 번호를 사용합니다. 연결 근거가 부족한 대사는 미지정으로 표시합니다.
+- 새 작업의 예상 화자 수는 2명입니다. MOSS는 이 값을 힌트로 사용합니다. 인원을 제한하려면 고급 설정의 **최대 인원 제한**을 켜세요.
+- MOSS가 완료한 구역의 화자 연결을 ERes2Net이 대표 발화로 점검합니다. 설정에서 **개발자 모드**를 켜면 전사 도구의 **상세 결과**에서 군집 분포와 교정 내역을 볼 수 있습니다.
 - GPU용은 CUDA 12.8/PyTorch 2.11 실행 라이브러리를 포함합니다. NVIDIA Turing(7.5) 이상과 호환 드라이버가 필요하며, 지원 GPU가 없으면 CPU로 실행합니다. CPU와 저사양 PC에서는 오래 걸릴 수 있습니다.
 
 ## Mac Apple Silicon 다운로드
 
-[Mac M1·M2 등 Apple Silicon용 다운로드](https://github.com/SungpilYum/YOHO/releases/tag/v0.12.2-macos.1)
+[Mac M1·M2 등 Apple Silicon용 다운로드](https://github.com/SungpilYum/YOHO/releases/tag/v0.12.3-macos)
 
 macOS 14 이상용 미리보기입니다. 새 작업의 기본 모델은 MOSS Apple GPU (MLX)입니다. `.dmg`와 `.dmgpart`를 모두 같은 폴더에 받은 뒤 `.dmg`를 열고 YOHO를 Applications로 드래그합니다. Python·모델 별도 설치 없이 오프라인으로 작동합니다. 무료 ad-hoc 서명을 사용하며 Developer ID 서명·공증은 적용하지 않았습니다. [Mac 설치·최초 실행·GPU 비교 안내](docs/INSTALL-MACOS.md)를 참고하세요.
 

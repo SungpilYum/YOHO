@@ -18,6 +18,7 @@ from .workbench_management import ClientCatalog, LibraryStore
 from .workbench_navigation import EditableTitle, ROLE, ThemeSwitch, TrashTarget, WorkTree
 from .workbench_theme import FONT_FAMILY, PALETTES, STYLES, ControlArt, SpeakerStepper, brand_logo, icon, register_fonts, spinning_icon
 from .app import AUDIO_EXTENSIONS, MainWindow, supported_file
+from .correction import TranscriptFrame
 from .dialogs import SettingsDialog
 from .preferences import Preferences
 from .progress import clock_text, completed_ranges, completed_window_indices
@@ -186,6 +187,7 @@ class WorkPane(MainWindow):
         self.live_transcript = False
         self.live_view_opened = False
         self.live_units = 0
+        self.live_speaker_revision = 0
         self.pending_live_snapshot = None
         self.hidden_draft_rows = set()
         self.live_timer = QTimer(self, interval=120, singleShot=True)
@@ -290,6 +292,7 @@ class WorkPane(MainWindow):
             self.transcription_device = ''
             self.live_view_opened = self.live_transcript = self.resuming_transcription
             self.live_units = self.saved_units(saved) if saved is not None else 0
+            self.live_speaker_revision = self.transcription_progress.get('speaker_revision', 0)
             self.pending_live_snapshot = None
             self.transcript_state.rings.row.selection = None
         super().launch(action, result_handler)
@@ -328,6 +331,7 @@ class WorkPane(MainWindow):
         self.title_editor.pencil.setIcon(QIcon(self.shell.control_icons['pencil']))
         if not self.light:
             self.speaker_stepper.set_icons(self.shell.control_icons)
+        self.transcript_frame.set_colors(self.colors)
         self.table.viewport().update()
         self.table.horizontalHeader().viewport().update()
         with QSignalBlocker(self.rate_control):
@@ -413,11 +417,11 @@ class WorkPane(MainWindow):
         layout.addWidget(self.resume_strip)
         layout.addWidget(self.correction_legend)
         self.table.setItemDelegate(PreviewDelegate(self))
-        self.table.set_frame_radius(12)
         for column, width in ((0, 116), (1, 116), (2, 120), (4, 122)):
             self.table.setColumnWidth(column, width)
         self.transcript_view = QStackedWidget()
-        self.transcript_view.addWidget(self.table)
+        self.transcript_frame = TranscriptFrame(self.table, self.colors)
+        self.transcript_view.addWidget(self.transcript_frame)
         self.transcript_state = TranscriptionState(self.cancel_work, self.show_completed_transcript)
         self.transcript_view.addWidget(self.transcript_state)
         layout.addWidget(self.transcript_view, 1)
@@ -425,10 +429,14 @@ class WorkPane(MainWindow):
 
     def receive_transcription_snapshot(self, snapshot):
         data = snapshot.resume_data
+        finished_audio = data.get('asr_complete') and not self.transcription_progress.get('asr_complete')
         self.transcription_progress = data
         units = self.saved_units(snapshot)
-        if units > self.live_units and not data.get('draft_ids') and not data.get('complete'):
+        revision = data.get('speaker_revision', 0)
+        if ((units > self.live_units or revision > self.live_speaker_revision or finished_audio)
+                and not data.get('draft_ids') and not data.get('complete')):
             self.live_units = units
+            self.live_speaker_revision = revision
             self.pending_live_snapshot = snapshot
             if self.live_transcript and not self.live_timer.isActive():
                 self.live_timer.start()
@@ -440,6 +448,8 @@ class WorkPane(MainWindow):
         windows = data.get('windows') or ()
         if len(windows) > 1:
             return len(completed_window_indices(data))
+        if data.get('asr_complete'):
+            return int(bool(snapshot.segments))
         if data.get('signature', {}).get('engine') == 'turbo':
             return sum(not row.revision_unmatched for row in snapshot.segments)
         return 0
@@ -520,6 +530,7 @@ class WorkPane(MainWindow):
                                                model_device=self.transcription_device,
                                                show_enabled=bool(self.live_units or self.resuming_transcription))
         self.transcript_view.setCurrentIndex(int(illustrated))
+        self.table.setVisible(not illustrated)
         draft_ids = set(data.get('draft_ids', ())) if reviewing else set()
         hidden = ({index for index, row in enumerate(self.doc.segments) if row.id in draft_ids}
                   if draft_ids else set())
@@ -560,7 +571,8 @@ class WorkPane(MainWindow):
         self.speaker_controls = QWidget()
         options = QHBoxLayout(self.speaker_controls)
         options.setContentsMargins(12, 7, 12, 5)
-        options.addWidget(label("화자 수"))
+        self.menu_speaker_count_label = label("예상 화자 수")
+        options.addWidget(self.menu_speaker_count_label)
         self.speaker_stepper = SpeakerStepper(self.speaker_count)
         options.addWidget(self.speaker_stepper)
         options.addWidget(self.speaker_auto)
@@ -572,6 +584,8 @@ class WorkPane(MainWindow):
         self.start_action = self.transcription_menu.addAction("전사 시작", self.start_transcription)
         self.transcription_menu.addSeparator()
         self.new_work_action = self.transcription_menu.addAction("새 작업", self.create_new_work)
+        self.audit_action = self.transcription_menu.addAction("상세 결과", self.show_speaker_report)
+        self.audit_action.setVisible(False)
         self.transcription_menu.aboutToShow.connect(self.update_transcription_tools)
         return self.transcription_tools
 
@@ -580,14 +594,28 @@ class WorkPane(MainWindow):
             return
         available = self.can_process_audio()
         can_create = self.can_create_work()
-        if not can_create:
+        show_audit = bool(self.preferences.developer_mode and self.speaker_report())
+        self.audit_action.setVisible(show_audit)
+        if not can_create and not show_audit:
             self.transcription_menu.hide()
-        self.transcription_tools.setEnabled(can_create)
+        self.transcription_tools.setEnabled(can_create or show_audit)
+        self.menu_speaker_count_label.setText("최대 화자 수" if self.preferences.limit_speakers else "예상 화자 수")
+        self.new_work_action.setVisible(can_create)
         self.speaker_settings_action.setVisible(available and self.preferences.engine != 'turbo')
         self.resume_action.setVisible(available and self.can_resume_audio())
         has_previous_work = bool(self.doc and (self.doc.segments or self.doc.resume_data))
         self.start_action.setText("처음부터 전사…" if has_previous_work else "전사 시작")
         self.start_action.setVisible(available)
+
+    def speaker_report(self):
+        if self.doc and self.worker is None and self.doc.resume_data.get('complete'):
+            return self.doc.resume_data.get('speaker_audit', {}).get('report')
+
+    def show_speaker_report(self):
+        if not self.preferences.developer_mode or not (report := self.speaker_report()):
+            return
+        from .speaker_report_ui import SpeakerReportDialog
+        SpeakerReportDialog(self, report).exec()
 
     def make_rate_control(self):
         self.rate_control = QComboBox()
@@ -1392,6 +1420,8 @@ class Workbench(QMainWindow, LibraryActions):
             self.preferences = preferences
             for pane in self.panes():
                 pane.preferences = self.preferences
+                pane.set_speaker_auto(pane.speaker_auto.isChecked())
+                pane.update_transcription_tools()
             self.set_preview_theme(self.preferences.theme)
 
     def set_preview_theme(self, mode, persist=True):

@@ -1,4 +1,4 @@
-# YOHO 0.12.2 · Mac Apple Silicon
+# YOHO 0.12.3 · Mac Apple Silicon
 
 Apple Silicon과 macOS 14 Sonoma 이상을 대상으로 합니다. 기본 MOSS MLX는 Apple GPU에서 전사와 화자 구분을 함께 수행합니다. faster-whisper는 대화와 시간만 기록하고 화자는 교정 화면에서 지정할 수 있습니다. 두 전사 모델은 설치본에 들어 있습니다.
 

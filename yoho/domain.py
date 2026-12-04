@@ -125,7 +125,8 @@ class Transcript:
         lines = ["YOHO · You Only Hear Once", f"녹음: {Path(self.audio_path).name}",
                  f"모델: {self.model}", ""] if include_metadata else []
         if self.diarization_model and include_metadata:
-            mode = "자동 감지" if self.speaker_mode == "auto" else f"{self.requested_speakers}명 지정"
+            mode = {"auto": "자동 감지", "hint": f"예상 {self.requested_speakers}명",
+                    "fixed": f"최대 {self.requested_speakers}명"}.get(self.speaker_mode, self.speaker_mode)
             lines.extend([f"화자 구분: {mode} · 감지 {self.detected_speakers}명", ""])
         if self.timestamp_kind == "vad":
             lines.extend(["시간은 음성 감지 구간 기준이며 단어별 정렬 시간이 아닙니다.", ""])
