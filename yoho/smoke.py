@@ -100,7 +100,7 @@ def run(audio: Path, report: Path):
         from PySide6.QtGui import QPalette, QPixmap
         assert app.palette().color(QPalette.ColorRole.Window).name() == "#f7f5f0"
         assert not QPixmap(":/yoho/down.png").isNull()
-        assert window.speaker_mode.currentData() == "fixed" and window.speaker_count.value() == 2
+        assert window.speaker_mode.currentData() == "hint" and window.speaker_count.value() == 2
         assert not window.preferences.expressions and not window.preferences.filler_parentheses
         from .dialogs import SettingsDialog
         settings = SettingsDialog(window.preferences)
@@ -183,7 +183,7 @@ def run(audio: Path, report: Path):
                   "engine": key, "drag_and_drop": True, "speaker_rename": True,
                   "expression_model": doc.expression_model, "expression_status": doc.expression_status,
                   "expressions_enabled": expressions,
-                  "default_preset": {"speaker_mode": "fixed", "speakers": 2, "expressions": False, "filler_parentheses": False},
+                  "default_preset": {"speaker_mode": "hint", "speakers": 2, "expressions": False, "filler_parentheses": False},
                   "theme": "warm-paper",
                   "correction": correction,
                   "reading_workflow": reading,

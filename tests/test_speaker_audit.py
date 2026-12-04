@@ -32,9 +32,9 @@ def test_clip_selection_excludes_competing_voice():
     assert np.allclose(representative_ranges(parts, 'S01', 0, 20), [(1.95, 5.95), (15.05, 19.05)])
 
 
-def test_audit_reconnects_after_checkpoint_and_marks_strong_overlap_for_review():
+def test_audit_reconnects_after_checkpoint_and_marks_strong_overlap_for_review(tmp_path):
     audio = np.zeros(100*16000, dtype=np.float32)
-    doc = Transcript('audio.wav')
+    doc = Transcript(str(tmp_path / 'audio.wav'))
     audit = SpeakerAudit(doc, audio, 'cuda', 2, Event())
     reference = sample_vectors()
     rows, parts = fixture_rows(0)
@@ -42,6 +42,9 @@ def test_audit_reconnects_after_checkpoint_and_marks_strong_overlap_for_review()
     audit._accept(audit.windows['0'], reference)
     rows, parts = fixture_rows(1, '미지정', '미지정')
     record(audit, 1, rows, parts)
+    project = tmp_path / 'round-trip.yoho'
+    doc.save(project)
+    assert Transcript.load(project) == doc
     resumed = decode_document(encode_document(doc))
     audit = SpeakerAudit(resumed, audio, 'cuda', 2, Event())
     audit._accept(audit.windows['1'], reference)

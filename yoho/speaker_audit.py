@@ -123,8 +123,9 @@ class SpeakerAudit:
         for row in rows:
             raw = raw_ids[row.id]
             if raw not in groups:
+                clips = representative_ranges(parts, raw, start, end) if raw != UNKNOWN else []
                 groups[raw] = {'ids': [], 'baseline': row.speaker,
-                               'clips': representative_ranges(parts, raw, start, end) if raw != UNKNOWN else [],
+                               'clips': [list(clip) for clip in clips],
                                'overlap': raw in strong}
             groups[raw]['ids'].append(row.id)
         self.windows[str(index)] = dict(start=start, end=end, groups=groups,
