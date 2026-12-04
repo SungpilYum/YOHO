@@ -45,7 +45,8 @@ def embed(model, samples):
     return pack(unit(vector)) if np.isfinite(vector).all() and np.linalg.norm(vector) > 0 else None
 
 
-def _work(model, threads, commands, replies):
+def _work(model, threads, commands, replies, started):
+    started.set()
     from .transcription_process import configure_child
     configure_child()
     try:
@@ -73,7 +74,8 @@ class EmbeddingWorker:
     def __init__(self, model, threads):
         context = mp.get_context('spawn')
         self.commands, self.replies = context.Queue(1), context.Queue(1)
-        self.process = context.Process(target=_work, args=(model, threads, self.commands, self.replies))
+        self.started = context.Event()
+        self.process = context.Process(target=_work, args=(model, threads, self.commands, self.replies, self.started))
         self.process.start()
 
     def submit(self, clips):
@@ -84,6 +86,9 @@ class EmbeddingWorker:
             ok, value = self.replies.get(timeout=timeout)
         except Empty:
             if not self.process.is_alive():
+                from .process_bootstrap import BOOTSTRAP_DENIED
+                if self.process.exitcode == BOOTSTRAP_DENIED:
+                    raise SpeakerBootstrapError('Windows에서 화자 점검을 시작할 수 없습니다.') from None
                 raise RuntimeError('화자 벡터 작업이 종료되었습니다.')
             return None
         if not ok:
@@ -91,6 +96,8 @@ class EmbeddingWorker:
         return value
 
     def close(self):
+        if self.process.is_alive() and not self.started.is_set():
+            self.started.wait(.75)
         if self.process.is_alive():
             self.process.terminate()
             self.process.join(.5)
@@ -100,6 +107,10 @@ class EmbeddingWorker:
         for channel in (self.commands, self.replies):
             channel.cancel_join_thread()
             channel.close()
+
+
+class SpeakerBootstrapError(RuntimeError):
+    pass
 
 
 class ResidentEmbedding:

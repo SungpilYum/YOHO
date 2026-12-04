@@ -75,3 +75,30 @@ def test_whole_recording_check_swaps_pair_without_overwriting_user():
     assert result['corrected'] == 1 and result['samples'] == 16 and len(result['points']) == 16
     assert rows[0].speaker == '상담자' and rows[0].versions['speaker']['ai'] == 'A'
     assert rows[1].speaker == 'B' and rows[1].text == '사용자 수정'
+
+
+def test_speaker_bootstrap_retry_keeps_the_pending_window(monkeypatch):
+    from yoho.speaker_embedding import SpeakerBootstrapError
+
+    doc = Transcript('audio.wav')
+    audit = SpeakerAudit(doc, np.zeros(20*16000), 'cuda', 2, Event())
+    audit.available = True
+    rows, parts = fixture_rows(0)
+    record(audit, 0, rows, parts)
+    processes = []
+
+    class SimulatedWorker:
+        def __init__(self, *_):
+            processes.append(self)
+        def submit(self, clips):
+            assert clips
+        def result(self, _timeout):
+            if self is processes[0]:
+                raise SpeakerBootstrapError('pipe')
+            return sample_vectors()
+        def close(self):
+            pass
+
+    monkeypatch.setattr('yoho.speaker_audit.EmbeddingWorker', SimulatedWorker)
+    audit.finish(lambda _: None, lambda _: None)
+    assert len(processes) == 2 and audit.windows['0']['status'] == 'done' and not audit.failed

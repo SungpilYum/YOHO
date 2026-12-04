@@ -10,7 +10,7 @@
 
 ## 설치파일 다운로드 (Windows CPU / NVIDIA GPU)
 
-[Windows NVIDIA GPU 0.12.4 설치본](https://github.com/SungpilYum/YOHO/releases/tag/v0.12.4-windows-gpu.2) · [Windows CPU 0.12.4 설치본](https://github.com/SungpilYum/YOHO/releases/tag/v0.12.4-windows.2)
+[Windows NVIDIA GPU 0.12.4 설치본](https://github.com/SungpilYum/YOHO/releases/tag/v0.12.4-windows-gpu.3) · [Windows CPU 0.12.4 설치본](https://github.com/SungpilYum/YOHO/releases/tag/v0.12.4-windows.3)
 
 GPU 없는 PC는 CPU용, 지원되는 NVIDIA GPU가 있는 PC는 GPU용을 선택하세요. Python·Git·모델을 따로 설치하지 않아도 됩니다. 선택한 설치본의 EXE와 같은 이름으로 시작하는 BIN 파일을 **모두 같은 폴더에** 받은 뒤 EXE를 실행하세요. 두 설치본 중 하나만 설치하면 됩니다. 설치 후에는 인터넷 없이 작동합니다.
 

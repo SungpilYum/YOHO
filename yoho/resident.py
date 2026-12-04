@@ -154,13 +154,20 @@ class WarmupWorker(QThread):
         self.key = key
 
     def run(self):
+        from .process_bootstrap import BOOTSTRAP_DENIED
+
         try:
             self.service.send('prepare', self.key)
+            retried = False
             while not self.isInterruptionRequested():
                 try:
                     kind, payload = self.service.events.get(timeout=.1)
                 except Empty:
                     if not self.service.process.is_alive():
+                        if not retried and self.service.process.exitcode == BOOTSTRAP_DENIED:
+                            retried = True
+                            self.service.send('prepare', self.key)
+                            continue
                         raise RuntimeError(f'모델 준비 프로세스가 종료됐습니다 ({self.service.process.exitcode}).')
                     continue
                 if kind == 'stage':

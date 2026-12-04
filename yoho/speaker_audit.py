@@ -7,7 +7,7 @@ from time import monotonic
 import numpy as np
 
 from .diarization import EMBEDDING_REVISION, model_path, speaker_label
-from .speaker_embedding import EmbeddingWorker, RATE, unit, unpack
+from .speaker_embedding import EmbeddingWorker, RATE, SpeakerBootstrapError, unit, unpack
 
 UNKNOWN = '미지정'
 MIN_SIM = .40
@@ -116,6 +116,7 @@ class SpeakerAudit:
         self.resident = resident
         self.active = None
         self.failed = False
+        self.bootstrap_retried = False
         for window in self.windows.values():
             for group in window['groups'].values():
                 if label := group.get('anchor'):
@@ -202,6 +203,16 @@ class SpeakerAudit:
                 if self.resident:
                     self.resident.submissions += 1
                 self.active = window
+        except SpeakerBootstrapError:
+            if self.bootstrap_retried:
+                self.failed = True
+            else:
+                self.bootstrap_retried = True
+                if self.resident:
+                    self.resident.close()
+                elif self.worker:
+                    self.worker.close()
+                self.worker = self.active = None
         except (OSError, RuntimeError, ValueError):
             self.failed = True
         return changed

@@ -135,6 +135,33 @@ def fake_model_preparation(commands, events, cancel, shutdown, read_ack):
             events.put(('ready', {'key': key, 'device': 'cpu'}))
 
 
+def deny_first_bootstrap(commands, events, cancel, shutdown, read_ack):
+    from yoho.process_bootstrap import BOOTSTRAP_DENIED
+
+    marker = Path(os.environ['YOHO_TEST_BOOTSTRAP_MARKER'])
+    if not marker.exists():
+        marker.touch()
+        os._exit(BOOTSTRAP_DENIED)
+    fake_model_preparation(commands, events, cancel, shutdown, read_ack)
+
+
+def test_warmup_retries_a_child_denied_access_to_the_startup_pipe(tmp_path, monkeypatch):
+    from PySide6.QtCore import QTimer
+    from yoho.startup import StartupDialog
+
+    app = QApplication.instance() or QApplication([])
+    marker = tmp_path / 'denied'
+    monkeypatch.setenv('YOHO_TEST_BOOTSTRAP_MARKER', str(marker))
+    service = ResidentService(target=deny_first_bootstrap)
+    dialog = StartupDialog(service, 'moss')
+    QTimer.singleShot(7000, dialog, dialog.reject)
+    try:
+        assert dialog.exec() == StartupDialog.DialogCode.Accepted
+        assert marker.is_file() and service.is_prepared('moss')
+    finally:
+        service.close(force=True)
+
+
 def test_switching_model_reuses_worker_and_failed_preparation_can_retry():
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QWidget
