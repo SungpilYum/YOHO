@@ -147,7 +147,7 @@ class MainWindow(QMainWindow):
         self.export_btn.setObjectName("secondaryButton")
         self.export_btn.setEnabled(False)
         if light:
-            for widget in (speaker_label, self.speaker_auto, self.speaker_count, self.transcribe_btn,
+            for widget in (self.speaker_count_label, self.speaker_auto, self.speaker_count, self.transcribe_btn,
                            self.resume_transcription_btn, self.speaker_analyze_btn):
                 widget.hide()
         layout.addLayout(self.action_layout)
