@@ -125,6 +125,8 @@ def fake_model_preparation(commands, events, cancel, shutdown, read_ack):
             command, key = commands.get(timeout=.1)
         except Empty:
             continue
+        if command == 'warm_speaker':
+            continue
         assert command == 'prepare'
         events.put(('stage', (-1, 'Loading weights', 'cpu')))
         if key == 'bad':
