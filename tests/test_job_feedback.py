@@ -86,15 +86,20 @@ def test_chunk_rings_and_restored_transcript_follow_the_work_state(tmp_path, mon
     assert state.model_device.text() == 'MOSS · NVIDIA CUDA'
     snapshot = Transcript('audio.wav', [Segment(0, 55, '저장 중인 초안', 'A')],
                           resume_data={'windows': [[i * 10, (i + 1) * 10] for i in range(6)],
-                                       'completed': [0, 1], 'until': 55})
+                                       'completed': [0, 1], 'until': 55, 'duration': 60})
     pane.receive_transcription_snapshot(snapshot)
     assert state.rings.row.numbers == tuple(range(6))
     assert state.rings.row.completed == {0, 1} and state.rings.row.active == 2
-    assert state.detail.text() == '2/6 구간 완료'
+    assert state.detail.text() == '나눠서 처리 중 · 2/6 구간 완료'
+    assert state.current_stage.text() == '대사와 화자를 함께 처리 중…'
+    assert state.details_panel.isHidden() and state.model_device.isHidden() is False
+    state.details_toggle.click()
+    assert state.details_panel.isVisible() and state.coverage.isVisible()
     assert pane.table.isHidden() and pane.doc.segments[0].text == '저장된 문장'
     assert '3번 구간' in state.window_detail.text() and '대사와 화자를 함께 처리 중' in state.window_detail.text()
     state.rings.row.select(0)
     assert '1번 구간' in state.window_detail.text() and '저장됨' in state.window_detail.text()
+    assert state.current_stage.text() == '대사와 화자를 함께 처리 중…'
     assert state.show_transcript.isEnabled()
     window.preferences.layout_density = 'compact'
     window.apply_layout_density()
