@@ -5,7 +5,7 @@ on:
       release_tag:
         description: Existing Mac release tag pointing to this commit
         required: true
-        default: v0.12.2-macos
+        default: v0.12.2-macos.1
       draft_release:
         description: Keep the verified package in a draft GitHub release
         type: boolean

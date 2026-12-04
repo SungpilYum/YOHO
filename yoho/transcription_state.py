@@ -3,7 +3,7 @@ from functools import lru_cache
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
+from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea,
                                QSizePolicy, QVBoxLayout, QWidget)
 
 from .progress import clock_text, completed_window_indices, length
@@ -157,13 +157,13 @@ class ChunkRings(QScrollArea):
             x = self.row.numbers.index(self.row.active) * self.row.step + self.row.step // 2
             self.ensureVisible(x, 14, self.row.step, 0)
 
-    def set_progress(self, data, theme, first_window=0):
+    def set_progress(self, data, theme, first_window=0, *, max_width=480):
         total = len(data.get('windows') or ())
         completed = completed_window_indices(data)
         previous = self.row.active
         self.row.set_progress(theme, tuple(range(first_window, total)), completed, indeterminate=total <= 1)
         if not self.row.numbered:
-            self.setFixedWidth(min(480, max(96, self.row.minimumWidth())))
+            self.setFixedWidth(min(max_width, max(64, self.row.minimumWidth())))
         if self.row.active != previous:
             QTimer.singleShot(0, self, self.reveal_active)
         self.setAccessibleName(
@@ -177,27 +177,37 @@ class TranscriptionState(QFrame):
         self.setObjectName('transcriptionState')
         self.setAccessibleName('축어록 처리 상태')
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 12, 16, 16)
+        layout.setContentsMargins(16, 8, 16, 10)
         layout.setSpacing(5)
-        layout.addStretch(1)
+        body = QWidget()
+        body.setObjectName('transcriptionBodyContents')
+        body_layout = QHBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        scroll = QScrollArea()
+        scroll.setObjectName('transcriptionBody')
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.viewport().setObjectName('transcriptionViewport')
+        scroll.setWidget(body)
+        scroll.setMinimumHeight(44)
+        layout.addWidget(scroll, 1)
         self.picture = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(self.picture)
+        body_layout.addWidget(self.picture, 0, Qt.AlignmentFlag.AlignTop)
+        self.information = QGridLayout()
+        self.information.setSpacing(4)
+        body_layout.addLayout(self.information)
         self.heading = QLabel('전사 중', alignment=Qt.AlignmentFlag.AlignCenter)
-        self.heading.setStyleSheet('font-size:24px;font-weight:700;')
-        layout.addWidget(self.heading)
+        self.model_device = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
         self.rings = ChunkRings(selectable=True)
         self.rings.row.selected.connect(self.update_window_detail)
-        layout.addWidget(self.rings, 0, Qt.AlignmentFlag.AlignHCenter)
         self.detail = QLabel(alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
-        layout.addWidget(self.detail)
         self.coverage = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(self.coverage)
-        self.model_device = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(self.model_device)
         self.window_detail = QLabel(alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
-        layout.addWidget(self.window_detail)
         self.note = QLabel(alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
-        layout.addWidget(self.note)
+        for row, detail in enumerate((self.detail, self.coverage, self.window_detail, self.note), 3):
+            self.information.addWidget(detail, row, 0, 1, 3)
         self.stop = QPushButton('중단')
         self.stop.setObjectName('stopButton')
         self.stop.clicked.connect(stop)
@@ -210,7 +220,6 @@ class TranscriptionState(QFrame):
         actions.addWidget(self.stop)
         actions.addStretch()
         layout.addLayout(actions)
-        layout.addStretch(2)
         self.view = None
         self.data = {}
         self.stage = ''
@@ -220,16 +229,24 @@ class TranscriptionState(QFrame):
         view = theme, compact
         if view != self.view:
             self.view = view
-            size = 102 if compact else 150
+            size = 78 if compact else 150
+            self.heading.setStyleSheet(f'font-size:{18 if compact else 24}px;font-weight:700;')
+            for index, widget in enumerate((self.heading, self.rings, self.model_device)):
+                self.information.removeWidget(widget)
+                row, column = (0, index) if compact else (index, 0)
+                self.information.addWidget(widget, row, column, 1, 1 if compact else 3,
+                                           Qt.AlignmentFlag.AlignHCenter)
             self.picture.setPixmap(artwork(theme).scaled(
                 size, size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
             bg, edge = ('#141B2F', '#2C3B5C') if theme == 'dark' else ('#FFFAF6', '#EFDFD4')
             self.setStyleSheet(
-                f'QFrame#transcriptionState {{background:{bg};border:1px solid {edge};border-radius:14px;}}')
+                f'QFrame#transcriptionState {{background:{bg};border:1px solid {edge};border-radius:14px;}} '
+                f'QScrollArea#transcriptionBody, QWidget#transcriptionViewport, QWidget#transcriptionBodyContents '
+                f'{{background:{bg};}}')
         self.data = data
         self.stage = stage
         self.heading.setText('이어서 전사 중' if resuming else '전사 중')
-        completed, total = self.rings.set_progress(data, theme, first_window)
+        completed, total = self.rings.set_progress(data, theme, first_window, max_width=216 if compact else 480)
         self.detail.setText(f'{completed}/{total} 구간 완료' if total > 1 else '녹음 전체 처리 중')
         windows = data.get('windows') or ()
         duration = data.get('duration', 0)

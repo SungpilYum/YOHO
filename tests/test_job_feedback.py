@@ -96,6 +96,12 @@ def test_chunk_rings_and_restored_transcript_follow_the_work_state(tmp_path, mon
     state.rings.row.select(0)
     assert '1번 구간' in state.window_detail.text() and '저장됨' in state.window_detail.text()
     assert state.show_transcript.isEnabled()
+    window.preferences.layout_density = 'compact'
+    window.apply_layout_density()
+    window.resize(760, 500)
+    app.processEvents()
+    action_edge = state.show_transcript.mapTo(state, state.show_transcript.rect().bottomRight())
+    assert action_edge.y() < state.height()
     pane.worker = None
     pane.doc.processing_state = 'cancelled'
     pane.doc.resume_data.update(snapshot.resume_data)
