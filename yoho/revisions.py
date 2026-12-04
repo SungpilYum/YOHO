@@ -39,18 +39,27 @@ def apply(segment, field, source):
 
 
 def edit(segment, field, value):
+    from .review_warnings import acknowledge
+
     state=revision(segment,field);state['user']=value
+    acknowledge(segment, field)
     apply(segment,field,'user')
 
 
+def update_ai(segment, field, value, *, prefer_user=False):
+    state = revision(segment, field)
+    if state['ai'] != value:
+        if state['ai'] is not None:
+            state['ai_history'] = (state.get('ai_history', []) + [state['ai']])[-5:]
+        state['ai'] = value
+    if prefer_user and state['user'] is not None:
+        state['active'] = 'user'
+    apply(segment, field, state['active'])
+
+
 def merge(segment, old, prefer_user=False):
+    segment.reviewed = {**segment.reviewed, **old.reviewed}
     for field in FIELDS.values():
         ai=getattr(segment,field)
-        state=deepcopy(revision(old,field))
-        if state['ai']!=ai:
-            if state['ai'] is not None:
-                state['ai_history']=(state.get('ai_history',[])+[state['ai']])[-5:]
-            state['ai']=ai
-        if prefer_user and state['user'] is not None:state['active']='user'
-        segment.versions[field]=state
-        apply(segment,field,state['active'])
+        segment.versions[field] = deepcopy(revision(old, field))
+        update_ai(segment, field, ai, prefer_user=prefer_user)

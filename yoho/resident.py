@@ -1,6 +1,6 @@
 """Keep one isolated inference process alive across sequential GUI jobs."""
 import multiprocessing as mp
-from queue import Empty
+from queue import Empty, Full
 
 from PySide6.QtCore import QThread, Signal
 
@@ -35,6 +35,16 @@ def prepare_engine(key, report):
 
 
 def serve(commands, events, cancel, shutdown, read_ack):
+    from .speaker_embedding import ResidentEmbedding
+
+    embedding = ResidentEmbedding()
+    try:
+        serve_jobs(commands, events, cancel, shutdown, read_ack, embedding)
+    finally:
+        embedding.close()
+
+
+def serve_jobs(commands, events, cancel, shutdown, read_ack, embedding):
     from .runtime import cache_stats, release_audio
     from .transcription_process import configure_child, transcribe_job
 
@@ -63,10 +73,14 @@ def serve(commands, events, cancel, shutdown, read_ack):
                                      'model_loads': sum(cache_stats().values())}))
             except Exception as error:
                 events.put(('error', f'{type(error).__name__}: {error}'))
+        elif command == 'warm_speaker':
+            if prepared_key in ('moss', 'moss-mlx'):
+                embedding.warm(prepared_device)
         elif command == 'transcribe':
             config, checkpoint = data
             try:
                 transcribe_job(config, events, cancel, checkpoint, read_ack=read_ack, report_cache=True,
+                               embedding=embedding,
                                prepared_device=prepared_device if config['key'] == prepared_key else None)
             finally:
                 release_audio()
@@ -99,6 +113,14 @@ class ResidentService:
             self.process.start()
         self.cancel.clear()
         self.commands.put((command, data), timeout=2)
+
+    def prewarm_speaker(self):
+        if self.prepared_key not in ('moss', 'moss-mlx') or not self.is_prepared(self.prepared_key):
+            return
+        try:
+            self.commands.put_nowait(('warm_speaker', None))
+        except Full:
+            pass  # The first split job can start the model on demand.
 
     def close(self, force=False):
         process = self.process

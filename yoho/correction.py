@@ -168,10 +168,6 @@ class CorrectionTable(QTableWidget):
         if not self.zoom_wheel(event):
             super().wheelEvent(event)
 
-    def viewportEvent(self,event):
-        if event.type()==QEvent.Type.ToolTip:return True
-        return super().viewportEvent(event)
-
     def keyPressEvent(self, event):
         direction = navigation(event)
         if direction and self.rowCount():
@@ -388,6 +384,8 @@ class CorrectionDelegate(QStyledItemDelegate):
                     editor.hidePopup()
                 segment_id, col = editor.segment_id, editor.column
                 self.commitData.emit(editor)
+                if direction == (1, 0):
+                    self.window.acknowledge_review(segment_id)
                 self.closeEditor.emit(editor, QAbstractItemDelegate.EndEditHint.NoHint)
                 QTimer.singleShot(0, self.window, lambda: self.window.advance_correction(segment_id, col, *direction, anchor_y=anchor_y))
                 return True

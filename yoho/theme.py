@@ -1,10 +1,11 @@
 """Warm paper palette and non-editing transcript decorations."""
 from PySide6.QtCore import Qt, QRect, QSize
-from PySide6.QtGui import QColor, QPalette, QBrush, QFontMetrics, QPen, QPainter, QIcon
-from PySide6.QtWidgets import QApplication, QStyledItemDelegate, QStyleOptionViewItem, QStyle
+from PySide6.QtGui import QColor, QPalette, QBrush, QFontMetrics, QPen, QPainter, QPainterPath, QIcon
+from PySide6.QtWidgets import QApplication, QStyledItemDelegate, QStyleOptionViewItem, QStyle, QToolTip
 from . import ui_resources
 from .correction import CorrectionDelegate
 from .revisions import FIELDS, is_edited, visible_revision
+from .review_warnings import visible_warning
 from .workbench_theme import FONT_FAMILY, register_fonts
 
 
@@ -174,6 +175,42 @@ class TranscriptDelegate(CorrectionDelegate):
         option.palette.setColor(QPalette.ColorRole.Text,color)
         option.palette.setColor(QPalette.ColorRole.HighlightedText,color)
 
+    def warning(self, index):
+        if index.isValid() and not self.window.table.columns.is_collapsed(index.column()):
+            return visible_warning(self.window.doc.segments[index.row()], index.column())
+        return ''
+
+    @staticmethod
+    def warning_rect(rect):
+        return QRect(rect.right() - 24, rect.center().y() - 8, 16, 16)
+
+    def helpEvent(self, event, view, option, index):
+        if reason := self.warning(index):
+            hit = self.warning_rect(option.rect)
+            if hit.contains(event.pos()):
+                QToolTip.showText(event.globalPos(), reason, view.viewport(), hit)
+                return True
+        return super().helpEvent(event, view, option, index)
+
+    @staticmethod
+    def paint_warning(painter, rect):
+        painter.save()
+        painter.translate(TranscriptDelegate.warning_rect(rect).topLeft())
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        triangle = QPainterPath()
+        triangle.moveTo(6.7, 1.8)
+        triangle.quadTo(8, -.2, 9.3, 1.8)
+        triangle.lineTo(15.1, 12.1)
+        triangle.quadTo(16.6, 14.9, 13.9, 14.9)
+        triangle.lineTo(2.1, 14.9)
+        triangle.quadTo(-.6, 14.9, .9, 12.1)
+        triangle.closeSubpath()
+        painter.fillPath(triangle, QColor('#EF6B65'))
+        painter.setPen(QPen(QColor('#151515'), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(8, 5, 8, 9)
+        painter.drawPoint(8, 12)
+        painter.restore()
+
     def sizeHint(self, option, index):
         minimum = self.window.minimum_transcript_row_height()
         if self.window.table.columns.is_collapsed(index.column()):
@@ -183,12 +220,13 @@ class TranscriptDelegate(CorrectionDelegate):
         segment = self.window.doc.segments[index.row()]
         revised = visible_revision(segment, index.column()) is not None
         inset = 36 if revised else 0
-        width = max(1, self.window.table.columnWidth(index.column()) - 26 - inset)
+        warning_space = 20 if self.warning(index) else 0
+        width = max(1, self.window.table.columnWidth(index.column()) - 26 - inset - warning_space)
         height = opt.fontMetrics.boundingRect(QRect(0, 0, width, 100000),
                     Qt.TextFlag.TextWordWrap | Qt.TextFlag.TextWrapAnywhere, str(index.data() or '')).height()
         if revised:
             minimum = max(minimum, self.window.revision_button_height() * 2 + 7)
-        return QSize(width + 26 + inset, max(minimum, height + self.window.transcript_row_padding() * 2 + 4))
+        return QSize(width + 26 + inset + warning_space, max(minimum, height + self.window.transcript_row_padding() * 2 + 4))
 
     def paint(self, painter, option, index):
         opt=QStyleOptionViewItem(option)
@@ -202,6 +240,7 @@ class TranscriptDelegate(CorrectionDelegate):
         if self.window.table.columns.is_collapsed(index.column()):
             painter.fillRect(rect,QColor(theme_color(self.window.preferences,'collapsed')));return
         segment=self.window.doc.segments[index.row()]
+        warning_space = 20 if self.warning(index) else 0
         has_user = visible_revision(segment, index.column()) is not None
         inset=36 if has_user else 0
         if has_user:opt.icon=QIcon()
@@ -226,15 +265,18 @@ class TranscriptDelegate(CorrectionDelegate):
             painter.setPen(revision_color(segment,index.column(),self.window.preferences))
             painter.drawText(badge,Qt.AlignmentFlag.AlignCenter,speaker)
             if name:
-                label=QRect(badge.right()+8,rect.top(),max(0,rect.right()-badge.right()-17-(18 if not icon.isNull() else 0)),rect.height())
+                width = max(0, rect.right() - badge.right() - 17 - warning_space - (18 if not icon.isNull() else 0))
+                label=QRect(badge.right()+8,rect.top(),width,rect.height())
                 painter.setPen(revision_color(segment,index.column(),self.window.preferences))
                 painter.drawText(label,Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                     opt.fontMetrics.elidedText(name,Qt.TextElideMode.ElideRight,label.width()))
             if not icon.isNull():
-                icon.paint(painter,QRect(rect.right()-18,rect.center().y()-6,12,12))
+                icon.paint(painter,QRect(rect.right()-18-warning_space,rect.center().y()-6,12,12))
         else:
-            opt.rect=rect.adjusted(11+inset,9,-11,-9)
+            opt.rect=rect.adjusted(11+inset,9,-11-warning_space,-9)
             self.window.table.style().drawControl(QStyle.ControlElement.CE_ItemViewItem,opt,painter,self.window.table)
+        if warning_space:
+            self.paint_warning(painter, rect)
         painter.setPen(QPen(QColor(theme_color(self.window.preferences,'line')),1))
         painter.drawLine(rect.bottomLeft(),rect.bottomRight())
         if selected:

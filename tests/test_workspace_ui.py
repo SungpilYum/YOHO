@@ -57,6 +57,35 @@ def fill(w):
     return doc
 
 
+def test_review_warning_enter_saves_acknowledgement_and_moves_to_next_row(windows, tmp_path):
+    from yoho.review_warnings import ENGLISH, SPEAKER, visible_warning
+
+    app, make = windows
+    audio = audio_file(tmp_path / 'review.wav')
+    window = make()
+    load(app, window, audio)
+    fill(window)
+    first, second = window.doc.segments
+    first.review_warnings = {'speaker': SPEAKER, 'text': ENGLISH}
+    second.review_warnings = {'text': ENGLISH}
+    window.refresh_table()
+    assert visible_warning(first, 2) and visible_warning(first, 3)
+    window.begin_correction(first.id, 3, play=False)
+    editor = window.table.itemDelegate().active_editor
+    QTest.keyClick(editor, Qt.Key.Key_Tab)
+    wait(app, lambda: window.table.currentColumn() == 4)
+    assert visible_warning(first, 2) and visible_warning(first, 3)
+    editor = window.table.itemDelegate().active_editor
+    QTest.keyClick(editor, Qt.Key.Key_Return)
+    wait(app, lambda: window.table.currentRow() == 1)
+    assert not visible_warning(first, 2) and not visible_warning(first, 3)
+    assert visible_warning(second, 3) == ENGLISH
+    assert window.workspace.flush()
+    saved, _, _, _ = window.workspace.store.load(window.workspace.path)
+    assert not visible_warning(saved.segments[0], 2) and not visible_warning(saved.segments[0], 3)
+    assert visible_warning(saved.segments[1], 3) == ENGLISH
+
+
 def test_normal_close_restores_edits_cell_cursor_and_paused_audio(windows,tmp_path):
     app,make=windows;audio=audio_file(tmp_path/'audio.wav')
     w=make();load(app,w,audio);fill(w)

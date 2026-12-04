@@ -140,9 +140,12 @@ class PreviewDelegate(TranscriptDelegate):
         painter.fillRect(rect, QColor(background))
         segment = self.window.doc.segments[index.row()]
         revised = visible_revision(segment, index.column()) is not None
+        warning_space = 20 if self.warning(index) else 0
         view.icon = QIcon()
-        view.rect = rect.adjusted(11 + (34 if revised else 0), 7, -11, -7)
+        view.rect = rect.adjusted(11 + (34 if revised else 0), 7, -11 - warning_space, -7)
         self.window.table.style().drawControl(QStyle.ControlElement.CE_ItemViewItem, view, painter, self.window.table)
+        if warning_space:
+            self.paint_warning(painter, rect)
         painter.setPen(QPen(QColor(colors["focus"] if selected else colors["line"]), 1))
         painter.drawLine(rect.bottomLeft(), rect.bottomRight())
         if selected:
@@ -295,6 +298,7 @@ class WorkPane(MainWindow):
             self.live_speaker_revision = self.transcription_progress.get('speaker_revision', 0)
             self.pending_live_snapshot = None
             self.transcript_state.rings.row.selection = None
+            self.transcript_state.details_toggle.setChecked(False)
         super().launch(action, result_handler)
         self.update_editor_header()
         self.shell.job_changed()
@@ -411,6 +415,9 @@ class WorkPane(MainWindow):
         self.progress_box.hide()
         status_row = QHBoxLayout()
         status_row.addWidget(self.status, 1)
+        self.retry_empty = button("다시 전사", self.start_transcription)
+        self.retry_empty.hide()
+        status_row.addWidget(self.retry_empty)
         status_row.addWidget(self.names_btn, 0, Qt.AlignmentFlag.AlignRight)
         layout.addLayout(status_row)
         self.resume_strip = ResumeStrip(self.resume_transcription, self.cancel_work, self.show_illustrated_progress)
@@ -541,6 +548,9 @@ class WorkPane(MainWindow):
         self.correction_legend.setVisible(not illustrated)
         self.status.setVisible(not converting)
         self.progress_box.setVisible(self.worker is not None and not converting)
+        self.cancel_btn.setVisible(self.worker is not None and self.job_panel.kind == 'range')
+        self.retry_empty.setVisible(bool(self.worker is None and self.doc and not self.doc.segments
+                                        and data.get('empty_windows') and self.can_process_audio()))
 
     def show_recovered_transcript(self, data):
         resumable = not self.light and self.can_resume_audio()
@@ -606,6 +616,8 @@ class WorkPane(MainWindow):
         has_previous_work = bool(self.doc and (self.doc.segments or self.doc.resume_data))
         self.start_action.setText("처음부터 전사…" if has_previous_work else "전사 시작")
         self.start_action.setVisible(available)
+        if hasattr(self, 'transcript_view'):
+            self.update_transcript_view()
 
     def speaker_report(self):
         if self.doc and self.worker is None and self.doc.resume_data.get('complete'):
@@ -871,6 +883,8 @@ class Workbench(QMainWindow, LibraryActions):
         self.inference = inference
         self.light = light
         self.preview = preview
+        if inference is not None:
+            QTimer.singleShot(0, self, inference.prewarm_speaker)
         self.catalog = ClientCatalog(catalog_path or workspace_root.with_name(workspace_root.name + "-library.json"))
         self.store = LibraryStore(workspace_root, self.catalog)
         self.example_audio = None

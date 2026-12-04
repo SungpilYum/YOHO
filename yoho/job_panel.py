@@ -61,7 +61,7 @@ class JobPanel(QObject):
         total, covered, _, _ = amounts(doc, duration_hint)
         ratio = (100 if covered >= total else min(99, round(covered / total * 100))) if total else 0
         expressions = self.kind == 'expressions'
-        name = '비언어 분석' if expressions else '전사'
+        name = '비언어 분석' if expressions else '선택 구간 다시 전사' if self.kind == 'range' else '전사'
         w.progress_name.setText(name)
         w.progress.setAccessibleName(name)
         w.progress_name.show()
@@ -72,11 +72,13 @@ class JobPanel(QObject):
             w.progress_caption.setText(f'{clock_text(covered)} / {clock_text(total)} · {ratio}%')
         else:
             w.progress_caption.setText('녹음 길이 확인 중…')
-        w.progress.setRange(0, 100)
+        w.progress.setRange(0, 0 if self.kind == 'range' else 100)
         w.progress.setValue(self.percent if expressions else ratio)
         w.progress.setVisible(bool(total or self.kind))
+        if self.kind == 'range':
+            w.progress_caption.hide()
 
-        show_speakers = not expressions and bool(self.kind or data)
+        show_speakers = not expressions and self.kind != 'range' and bool(self.kind or data)
         w.speaker_name.setVisible(show_speakers)
         w.speaker_caption.setVisible(show_speakers)
         w.speaker_meter.setVisible(show_speakers)

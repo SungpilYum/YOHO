@@ -7,7 +7,6 @@ from yoho.domain import Segment
 from yoho.moss_job import merge_window, transcribe_moss
 from yoho.moss_memory import estimate_window, overlap_length, plan_windows
 from yoho.resume import can_continue
-from yoho.transcription_recovery import WindowOutputError
 
 
 def test_limit_uses_available_memory_and_large_windows():
@@ -130,19 +129,39 @@ def test_oom_resplits_with_only_moss_and_committable_windows(job_fixture, monkey
     assert doc.resume_data['complete'] and doc.resume_data['completed'] == [0, 1, 2]
     assert ([0], True) in snapshots and len({part.id for part in doc.segments}) == len(doc.segments)
     assert doc.diarization_model == 'MOSS'
+    assert set(doc.resume_data['speaker_audit']['windows']) == {'0', '1', '2'}
 
 
-def test_incomplete_whole_recording_is_saved_as_draft(job_fixture, monkeypatch):
+def test_single_moss_pass_keeps_suspicious_text_and_skips_speaker_audit(job_fixture, monkeypatch):
     from yoho import moss_job
+    from yoho.review_warnings import visible_warning
 
-    snapshots = []
-    monkeypatch.setattr(moss_job, 'decode_torch', lambda *_: '[0][S01]완료된 대사입니다[4]')
-    with pytest.raises(WindowOutputError):
-        transcribe_moss(job_fixture, 'ko', 2, '', lambda _: None, lambda _: None, Event(),
-                        snapshots.append, None, lambda *_: None, lambda *_: None, 'moss', 'stable')
-    latest = snapshots[-1]
-    assert latest.segments[0].text == '완료된 대사입니다' and latest.resume_data['until'] == 4
-    assert not latest.resume_data['completed'] and not can_continue(latest.resume_data)
+    calls = []
+
+    def decode(*_):
+        calls.append(True)
+        return '[0][S01]This sounds like an English translation.[4]'
+
+    monkeypatch.setattr(moss_job, 'decode_torch', decode)
+    doc = transcribe_moss(job_fixture, 'ko', 2, '', lambda _: None, lambda _: None, Event(),
+                          lambda _: None, None, lambda *_: None, lambda *_: None, 'moss', 'stable')
+    assert len(calls) == 1 and doc.resume_data['completed'] == [0] and doc.resume_data['complete']
+    assert 'speaker_audit' not in doc.resume_data and doc.segments[0].speaker == 'A'
+    warning = visible_warning(doc.segments[0], 3)
+    assert '영어' in warning and '끝부분' in warning
+
+
+def test_empty_moss_output_is_reported_without_a_second_pass(job_fixture, monkeypatch):
+    calls = []
+
+    def decode(*_):
+        calls.append(True)
+        return ''
+
+    monkeypatch.setattr('yoho.moss_job.decode_torch', decode)
+    doc = transcribe_moss(job_fixture, 'ko', 2, '', lambda _: None, lambda _: None, Event(),
+                          lambda _: None, None, lambda *_: None, lambda *_: None, 'moss', 'stable')
+    assert len(calls) == 1 and not doc.segments and doc.resume_data['empty_windows'] == [0]
 
 
 def test_completed_checkpoint_beats_farther_draft_and_keeps_user_corrections(tmp_path):

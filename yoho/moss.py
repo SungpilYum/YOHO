@@ -108,10 +108,10 @@ def transcription_prompt(language, num_speakers=None, hotwords='', repair=False,
 def transcribe(audio, language, num_speakers, hotwords, status, progress, cancel,
                partial=lambda _: None, resume=None, speaker_progress=None,
                execution=lambda *_: None, profile=lambda *_: None, key='moss', memory_policy='stable',
-               window_limit=None, speaker_policy=None):
+               window_limit=None, speaker_policy=None, embedding=None):
     from .moss_job import transcribe_moss
     return transcribe_moss(audio, language, num_speakers, hotwords, status, progress, cancel,
-                           partial, resume, execution, profile, key, memory_policy, window_limit, speaker_policy)
+                           partial, resume, execution, profile, key, memory_policy, window_limit, speaker_policy, embedding)
 
 
 def prepare_model(device, dtype, report=lambda *_: None):

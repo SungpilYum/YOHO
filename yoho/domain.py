@@ -50,6 +50,8 @@ class Segment:
     speaker_edited: bool = False
     versions: dict = field(default_factory=dict)
     revision_unmatched: bool = False
+    review_warnings: dict[str, str] = field(default_factory=dict)
+    reviewed: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self):
         if not all(math.isfinite(v) for v in (self.start, self.end)) or not 0 <= self.start <= self.end:

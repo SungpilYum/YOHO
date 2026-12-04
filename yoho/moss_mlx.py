@@ -50,7 +50,7 @@ def prepare_model(report=lambda *_: None):
 
 def decode(model, samples, prompt, cancel=None, limit=4096, *, draft=None):
     from .engine import check_cancel
-    from .transcription_recovery import WindowOutputError
+    from .transcription_recovery import DecodedText
 
     tokens = []
     with_tokens = model.stream_generate(samples, prompt=prompt, max_tokens=limit)
@@ -63,9 +63,7 @@ def decode(model, samples, prompt, cancel=None, limit=4096, *, draft=None):
                 draft(model._tokenizer.decode(tokens, skip_special_tokens=True))
     finally:
         with_tokens.close()
-    if cancel is not None and len(tokens) >= limit:
-        raise WindowOutputError('정밀 분석 결과가 길이 제한에 도달했습니다.')
-    return model._tokenizer.decode(tokens, skip_special_tokens=True)
+    return DecodedText(model._tokenizer.decode(tokens, skip_special_tokens=True), len(tokens) >= limit)
 
 
 def warmup_model(report):

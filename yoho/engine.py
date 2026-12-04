@@ -92,7 +92,8 @@ def prepare_whisper(device='cpu'):
 def transcribe(audio: Path, key="turbo", language="ko", status=lambda _: None,
                progress=lambda _: None, cancel=None, num_speakers=None, hotwords="", partial=lambda _: None,
                resume=None, speaker_progress=None, execution=lambda *_: None, profile=lambda *_: None,
-               whisper_device=None, memory_policy='stable', window_limit=None, speaker_policy=None) -> Transcript:
+               whisper_device=None, memory_policy='stable', window_limit=None, speaker_policy=None,
+               embedding=None) -> Transcript:
     from .diarization import validate_count
     validate_count(num_speakers)
     cancel = cancel or Event()
@@ -102,7 +103,8 @@ def transcribe(audio: Path, key="turbo", language="ko", status=lambda _: None,
         return transcribe_moss(audio, language, num_speakers, hotwords, status, progress, cancel,
                                partial=partial, resume=resume, speaker_progress=speaker_progress,
                                execution=execution, profile=profile, key=key,
-                               memory_policy=memory_policy, window_limit=window_limit, speaker_policy=speaker_policy)
+                               memory_policy=memory_policy, window_limit=window_limit, speaker_policy=speaker_policy,
+                               embedding=embedding)
     if not ready(key):
         raise ValueError("동봉 모델 파일이 없거나 손상되었습니다. YOHO 설치 프로그램으로 다시 설치하세요.")
     if not audio.is_file():

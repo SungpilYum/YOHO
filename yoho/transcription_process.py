@@ -50,7 +50,8 @@ def publish_snapshot(checkpoint, doc, events, read_ack):
         raise TimeoutError('진행 파일 읽기 응답이 지연되었습니다.')
 
 
-def transcribe_job(config, events, cancel, checkpoint, *, read_ack=None, report_cache=False, prepared_device=None):
+def transcribe_job(config, events, cancel, checkpoint, *, read_ack=None, report_cache=False,
+                   prepared_device=None, embedding=None):
     from . import engine
     from .runtime import MPSExecutionError
     from .whisper_backend import WhisperAcceleratorError, release_accelerator
@@ -65,6 +66,12 @@ def transcribe_job(config, events, cancel, checkpoint, *, read_ack=None, report_
         publish_snapshot(checkpoint, doc, events, read_ack)
         has_published = True
     try:
+        if config.get('range_review'):
+            from .range_review import retranscribe
+            doc = retranscribe(config, cancel, lambda v: events.put(('status', v)))
+            publish(doc)
+            events.put(('result', None))
+            return
         for attempt in range(3):
             failed_whisper_device = None
             try:
@@ -75,6 +82,7 @@ def transcribe_job(config, events, cancel, checkpoint, *, read_ack=None, report_
                     execution=lambda *value: events.put(('execution', value)),
                     whisper_device='cpu' if whisper_cpu_retry else prepared_device if config['key'] == 'turbo' else None,
                     cancel=cancel,partial=publish,**({'resume':current} if current and current.resume_data else {}),
+                    embedding=embedding,
                     **{key: config[key] for key in ('memory_policy', 'window_limit', 'speaker_policy') if key in config})
                 publish(doc)
                 info = None
@@ -82,6 +90,8 @@ def transcribe_job(config, events, cancel, checkpoint, *, read_ack=None, report_
                     from .runtime import cache_stats
                     info = {'moss_model_loads': sum(count for key, count in cache_stats().items()
                                                    if isinstance(key, tuple) and key[0] in ('moss', 'moss-mlx'))}
+                    if embedding is not None:
+                        info.update(er_starts=embedding.starts, er_submissions=embedding.submissions)
                 events.put(('result', info))
                 return
             except WhisperAcceleratorError as error:

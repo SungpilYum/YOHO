@@ -100,3 +100,34 @@ class EmbeddingWorker:
         for channel in (self.commands, self.replies):
             channel.cancel_join_thread()
             channel.close()
+
+
+class ResidentEmbedding:
+    """Start ER without waiting for ONNX to load and reuse it between jobs."""
+
+    def __init__(self):
+        self.worker = None
+        self.starts = 0
+        self.submissions = 0
+
+    def prepare(self, model, threads):
+        if self.worker is None or not self.worker.process.is_alive():
+            self.close()
+            self.worker = EmbeddingWorker(model, threads)
+            self.starts += 1
+        return self.worker
+
+    def warm(self, device):
+        from .diarization import model_path
+
+        model = model_path() / 'embedding.onnx'
+        if model.is_file():
+            try:
+                self.prepare(model, 1 if device == 'cpu' else 2)
+            except (OSError, RuntimeError, ValueError):
+                pass
+
+    def close(self):
+        if self.worker is not None:
+            self.worker.close()
+            self.worker = None

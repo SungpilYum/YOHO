@@ -115,4 +115,6 @@ def ensure_model(parent, service, engine, theme):
     dialog = StartupDialog(service, engine, theme=theme, parent=parent)
     accepted = dialog.exec() == QDialog.DialogCode.Accepted
     dialog.deleteLater()
+    if accepted:
+        service.prewarm_speaker()
     return accepted

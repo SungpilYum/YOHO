@@ -13,7 +13,10 @@ def language_instruction(language):
 
 
 def looks_like_english_only(parts):
-    text=' '.join(part.text for part in parts)
+    return looks_like_english(' '.join(part.text for part in parts))
+
+
+def looks_like_english(text):
     return not re.search(r'[가-힣ㄱ-ㅎㅏ-ㅣ]',text) and len(re.findall(r'[A-Za-z]',text)) >= 12 and len(re.findall(r'[A-Za-z]+',text)) >= 3
 
 

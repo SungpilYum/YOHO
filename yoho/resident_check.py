@@ -68,6 +68,10 @@ def run(audio, root, report):
             from .job_panel import DEVICE_NAMES
             wait(app, lambda: bool(window.transcript_state.model_device.text()) or bool(errors), timeout=180)
             assert DEVICE_NAMES[device] in window.transcript_state.model_device.text()
+            assert window.transcript_state.details_panel.isHidden()
+            window.transcript_state.details_toggle.click()
+            assert window.transcript_state.details_panel.isVisible()
+            window.transcript_state.details_toggle.click()
             wait(app, lambda: bool(window.doc.segments) or bool(errors), timeout=180)
             first = time.monotonic() - started
             wait(app, lambda: window.worker is None, timeout=180)
@@ -76,8 +80,8 @@ def run(audio, root, report):
             assert worker.job_info['moss_model_loads'] == 1
             assert window.doc.resume_data['complete'] and window.doc.detected_speakers == 2
             assert window.doc.speaker_mode == 'hint'
-            audit = window.speaker_report()
-            assert audit and audit['available'] and not audit['failed'] and audit['samples'] > 0, audit
+            assert window.speaker_report() is None
+            assert worker.job_info['er_starts'] == 1 and worker.job_info['er_submissions'] == 0, worker.job_info
             assert not window.audit_action.isVisible()
             assert len(window.doc.resume_data['windows']) == 1 and window.doc.diarization_model == 'MOSS'
             assert window.transcript_state.isHidden() and window.table.isVisible()
@@ -93,8 +97,37 @@ def run(audio, root, report):
                 window.new_work_action.trigger()
                 assert window.workspace.path != first_path and not window.doc.segments
 
+        previous_submissions = 0
+        launch = window.launch
+
+        def launch_split(action, handler):
+            window._next_transcription_config['window_limit'] = 15
+            launch(action, handler)
+
+        window.launch = launch_split
+        for _ in range(2):
+            window.new_work_action.trigger()
+            window.start_action.trigger()
+            worker = window.worker
+            wait(app, lambda: window.worker is None, timeout=190)
+            assert not errors and worker.job_info, errors
+            assert len(window.doc.resume_data['windows']) > 1
+            audit = window.speaker_report()
+            assert audit and audit['available'] and not audit['failed'] and audit['samples'] > 0, audit
+            assert worker.job_info['er_starts'] == 1 and worker.job_info['er_submissions'] > previous_submissions
+            previous_submissions = worker.job_info['er_submissions']
+        window.launch = launch
+
         window.table.item(0, 3).setText('Full에서 교정한 내용')
         assert window.doc.segments[0].text == 'Full에서 교정한 내용'
+        selected = window.doc.segments[0]
+        row_id, speaker = selected.id, selected.speaker
+        window.retranscribe_range([0])
+        assert window.worker is not None
+        wait(app, lambda: window.worker is None, timeout=180)
+        assert not errors, errors
+        selected = window.doc.segments[window.correction_row(row_id)]
+        assert selected.text == 'Full에서 교정한 내용' and selected.speaker == speaker
         audio_copy = root / 'transfer' / audio.name
         audio_copy.parent.mkdir()
         audio_copy.write_bytes(audio.read_bytes())
@@ -108,7 +141,7 @@ def run(audio, root, report):
         window.update_transcription_tools()
         assert window.audit_action.isVisible()
         details = SpeakerReportDialog(window, audit)
-        assert details.table.rowCount() == 1
+        assert details.table.rowCount() > 1
         details.close()
         switched = False
         if os.environ.get('YOHO_RESIDENT_CHECK_SWITCH') == '1':
@@ -127,6 +160,8 @@ def run(audio, root, report):
                       active_model_and_device_visible=True,
                       offline_speaker_audit=True, developer_details_available=True, expected_count_is_hint=True,
                       new_work_action=True, wide_round_logo=True, moss_speaker_labels=True,
+                      single_window_skips_er=True, resident_er_reused=True, expanded_progress_details=True,
+                      range_review_preserves_edits=True,
                       model_switch_prepared=switched)
     except Exception:
         result['error'] = traceback.format_exc()

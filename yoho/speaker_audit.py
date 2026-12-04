@@ -76,8 +76,10 @@ def ai_label(row):
 
 def apply_label(row, label):
     from .speaker_update import merge_speaker
+    from .review_warnings import mark_speaker
     if ai_label(row) != label:
         merge_speaker(row, label)
+    mark_speaker(row, label)
 
 
 def fit_clusters(samples, names, seeds):
@@ -97,7 +99,7 @@ def fit_clusters(samples, names, seeds):
 
 
 class SpeakerAudit:
-    def __init__(self, doc, samples, device, limit, cancel):
+    def __init__(self, doc, samples, device, limit, cancel, resident=None):
         self.doc = doc
         self.samples = samples
         self.limit = limit
@@ -111,6 +113,7 @@ class SpeakerAudit:
         self.windows = self.state['windows']
         self.profiles = defaultdict(list)
         self.worker = None
+        self.resident = resident
         self.active = None
         self.failed = False
         for window in self.windows.values():
@@ -190,10 +193,14 @@ class SpeakerAudit:
             window = next((item for item in self.windows.values() if item['status'] == 'pending'), None)
             if window is not None:
                 if self.worker is None:
-                    self.worker = EmbeddingWorker(self.model, 2 if self.background else 1)
+                    threads = 2 if self.background else 1
+                    self.worker = (self.resident.prepare(self.model, threads) if self.resident
+                                   else EmbeddingWorker(self.model, threads))
                 selections = {raw: [self.samples[round(a*RATE):round(b*RATE)].copy() for a, b in group['clips']]
                               for raw, group in window['groups'].items() if group['clips']}
                 self.worker.submit(selections)
+                if self.resident:
+                    self.resident.submissions += 1
                 self.active = window
         except (OSError, RuntimeError, ValueError):
             self.failed = True
@@ -219,7 +226,10 @@ class SpeakerAudit:
         self.report()
 
     def close(self):
-        if self.worker is not None:
+        if self.resident is not None:
+            if self.failed or self.active is not None:
+                self.resident.close()
+        elif self.worker is not None:
             self.worker.close()
 
     def report(self):
@@ -300,6 +310,11 @@ class SpeakerAudit:
             self._bump()
         elif changes or any(not canonical(group.get('online', group['baseline'])) for group in groups):
             decision, reason = 'review', '일부 화자 연결의 근거가 서로 다르거나 부족합니다.'
+            from .review_warnings import SPEAKER
+            for group, _ in changes:
+                for key in group['ids']:
+                    if key in rows:
+                        rows[key].review_warnings['speaker'] = SPEAKER
         elif not groups or any(match is None for _, match in outcomes):
             decision, reason = 'insufficient', '다른 구역과 비교할 대표 발화가 부족합니다.'
         return dict(index=int(index), start=window['start'], end=window['end'], status=decision,

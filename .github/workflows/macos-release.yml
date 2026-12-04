@@ -5,7 +5,7 @@ on:
       release_tag:
         description: Existing Mac release tag pointing to this commit
         required: true
-        default: v0.12.3-macos.3
+        default: v0.12.4-macos
       draft_release:
         description: Keep the verified package in a draft GitHub release
         type: boolean
@@ -109,6 +109,7 @@ jobs:
           cp build/verification/macos/moss-mlx-en.json dist/releases-macos/MOSS-MLX-EN.json
           cp build/verification/macos/moss-mlx-ko.json dist/releases-macos/MOSS-MLX-KO.json
           cp build/verification/macos/resume-mlx.json dist/releases-macos/MOSS-MLX-RESUME.json
+          cp build/verification/macos/resident-mlx.json dist/releases-macos/MOSS-MLX-RESIDENT.json
           cp build/verification/macos/workspace-smoke.json dist/releases-macos/WORKSPACE-RECOVERY.json
           cp build/verification/macos/whisper-transcript-only.json dist/releases-macos/WHISPER-TRANSCRIPT-ONLY.json
           if [ -f build/verification/macos/mps-benchmark.json ]; then

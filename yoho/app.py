@@ -196,7 +196,7 @@ class MainWindow(QMainWindow):
         self.table.horizontalHeader().sectionResized.connect(
             lambda col, old, new: self._row_resize_timer.start(80) if col in (3,4) else None)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ContiguousSelection)
         self.table.setWordWrap(True)
         self.table.setToolTip("")
         self.table.cellChanged.connect(self.edit_cell)
@@ -695,6 +695,16 @@ class MainWindow(QMainWindow):
             self.edit_cell(row,col)
             self.table.resizeRowToContents(row)
 
+    def acknowledge_review(self, segment_id):
+        from .review_warnings import acknowledge
+
+        row = self.correction_row(segment_id)
+        if row is not None and acknowledge(self.doc.segments[row]):
+            self.dirty = True
+            self.workspace.mark(data=True)
+            self.workspace.save_now()
+            self.table.viewport().update()
+
     def assign_speaker(self, row, speaker):
         if not self.doc or speaker not in self.correction_speakers():
             return
@@ -737,13 +747,64 @@ class MainWindow(QMainWindow):
             return
         menu = QMenu(self)
         action = menu.addAction("이 구간의 화자 변경…")
-        if menu.exec(self.table.viewport().mapToGlobal(position)) == action:
+        selected = sorted(index.row() for index in self.table.selectionModel().selectedRows())
+        rows = selected if row in selected and selected == list(range(selected[0], selected[-1] + 1)) else [row]
+        retry = menu.addAction('선택 구간 한국어로 다시 전사') if self.can_retranscribe_range() else None
+        chosen_action = menu.exec(self.table.viewport().mapToGlobal(position))
+        if retry is not None and chosen_action == retry:
+            self.retranscribe_range(rows)
+        elif chosen_action == action:
             ids = list(dict.fromkeys(s.speaker for s in self.doc.segments))
             labels = [f"{key} · {self.doc.speaker_name(key)}" for key in ids]
             chosen, ok = QInputDialog.getItem(self, "화자 변경", "이 구간을 말한 화자", labels, editable=False)
             if ok:
                 self.assign_speaker(row,ids[labels.index(chosen)])
                 self.refresh_table()
+
+    def can_retranscribe_range(self):
+        return bool(not self.light and self.doc and self.doc.segments and not self.worker
+                    and not self.other_job_running() and self.doc.audio_path
+                    and Path(self.doc.audio_path).is_file()
+                    and (not hasattr(self, 'connected') or self.connected))
+
+    def retranscribe_range(self, rows):
+        if not self.can_retranscribe_range():
+            return
+        from tempfile import TemporaryDirectory
+
+        from .moss_mlx import offered
+        from .preferences import default_engine
+        from .startup import ensure_model
+
+        self.table.itemDelegate().commit_active()
+        self.table.itemDelegate().close_active()
+        selected = [self.doc.segments[row] for row in rows
+                    if 0 <= row < len(self.doc.segments) and not self.doc.segments[row].revision_unmatched]
+        if not selected:
+            return
+        original = self.doc.resume_data.get('signature', {}).get('engine')
+        key = original if original in ('moss', 'moss-mlx') else self.preferences.engine
+        if key == 'turbo' or (key == 'moss-mlx' and not offered()):
+            key = default_engine()
+        if not ensure_model(self, self.inference, key, self.preferences.theme):
+            return
+        self._range_ids = {segment.id for segment in selected}
+        self._range_temp = TemporaryDirectory(prefix='yoho-range-')
+        self._range_config = dict(audio=self.doc.audio_path, key=key, hotwords=self.preferences.hotwords,
+                                  range_review=(min(s.start for s in selected), max(s.end for s in selected)))
+        self.launch(None, self.range_transcribed)
+
+    def range_transcribed(self, result):
+        from .range_review import apply_candidates
+
+        self.table.itemDelegate().commit_active()
+        matched, requested = apply_candidates(self.doc, self._range_ids, result.segments)
+        self.dirty = True
+        self.refresh_table()
+        self.workspace.mark(data=True)
+        self.workspace.save_now(checkpoint=True)
+        self.status.setText(f'선택 구간 다시 전사 완료 · {matched}/{requested}줄 연결')
+        self._completed_job = '선택 구간 다시 전사 완료'
 
     def open_settings(self):
         dialog = SettingsDialog(self.preferences, self, light=self.light)
@@ -985,7 +1046,12 @@ class MainWindow(QMainWindow):
             message += " 비언어 분석은 완료되지 않았습니다: " + doc.expression_status
         elif doc.expression_status == "완료":
             message += " 비언어은 AI 추정이며 두 번 클릭해 수정할 수 있습니다."
-        self.status.setText(message if doc.segments else "음성 구간을 찾지 못했습니다.")
+        if doc.resume_data.get('empty_windows'):
+            message = (message + " · 일부 구간에서 대사를 읽지 못했습니다." if doc.segments
+                       else "MOSS가 유효한 대사를 생성하지 못했습니다. 원음을 확인하고 다시 전사해 주세요.")
+        elif not doc.segments:
+            message = "음성 구간을 찾지 못했습니다."
+        self.status.setText(message)
         self._completed_job = '전사 완료' if doc.segments else '전사 완료 · 음성 구간 없음'
 
     def show_execution(self, phase, model, device):
@@ -1018,6 +1084,10 @@ class MainWindow(QMainWindow):
             from .transcription_process import TranscriptionWorker
             self.worker=TranscriptionWorker(self._next_transcription_config,str(self.workspace.path)+'.progress.json',self,
                                              service=self.inference)
+        elif result_handler.__name__ == 'range_transcribed':
+            from .transcription_process import TranscriptionWorker
+            self.worker = TranscriptionWorker(self._range_config, Path(self._range_temp.name) / 'result.json',
+                                              self, service=self.inference)
         elif result_handler.__name__=='speakers_analyzed':
             from .transcription_process import TranscriptionWorker
             from .speaker_update import child
@@ -1030,7 +1100,7 @@ class MainWindow(QMainWindow):
         self.worker.execution.connect(self.show_execution)
         if result_handler.__name__ == 'transcribed':
             self.worker.partial.connect(self.receive_transcription_snapshot)
-        else:
+        elif result_handler.__name__ != 'range_transcribed':
             self.worker.partial.connect(self.apply_partial)
         self.worker.result.connect(result_handler)
         self.worker.error.connect(self.analysis_error)
@@ -1041,7 +1111,9 @@ class MainWindow(QMainWindow):
             control.setEnabled(False)
         self.transcribe_btn.setEnabled(True);self.transcribe_btn.setText('중단')
         set_button_role(self.transcribe_btn, 'stopButton')
-        self.job_panel.start('speakers' if result_handler.__name__=='speakers_analyzed' else 'expressions' if result_handler.__name__=='expressions_analyzed' else 'convert')
+        kind = {'speakers_analyzed': 'speakers', 'expressions_analyzed': 'expressions',
+                'range_transcribed': 'range'}.get(result_handler.__name__, 'convert')
+        self.job_panel.start(kind)
         self.worker.start()
         self.workspace.update_controls()
 
@@ -1066,13 +1138,16 @@ class MainWindow(QMainWindow):
                     self.doc.processing_state = state
             except (OSError, ValueError) as error:
                 self.status.setText(str(error))
-        if self.doc and worker.cancel.is_set() and self.doc.processing_state != "complete":
+        if self.doc and self.job_panel.kind != 'range' and worker.cancel.is_set() and self.doc.processing_state != "complete":
             self.doc.processing_state = "cancelled"
             self.dirty = True
             self.refresh_table()
         worker.deleteLater()
         if hasattr(self,'_speaker_temp'):
             self._speaker_temp.cleanup();del self._speaker_temp
+        if hasattr(self, '_range_temp'):
+            self._range_temp.cleanup()
+            del self._range_temp, self._range_ids, self._range_config
         for control in self.busy_controls():
             control.setEnabled(True)
         self.transcribe_btn.setEnabled(self.doc is not None)
@@ -1092,7 +1167,7 @@ class MainWindow(QMainWindow):
             self._completed_job = None
 
     def analysis_error(self, message):
-        if self.doc and self.job_panel.kind!='speakers':
+        if self.doc and self.job_panel.kind not in ('speakers', 'range'):
             self.doc.processing_state = "error"
             self.refresh_table()
         self.show_error(message)

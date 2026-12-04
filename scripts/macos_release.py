@@ -137,6 +137,8 @@ def verify(image):
                 raise RuntimeError('Frozen Apple GPU MOSS verification failed: ' + str(mlx_result))
             assert mlx_result['active_model_and_device_visible']
             assert mlx_result['offline_speaker_audit'] and mlx_result['developer_details_available']
+            assert mlx_result['single_window_skips_er'] and mlx_result['resident_er_reused']
+            assert mlx_result['expanded_progress_details'] and mlx_result['range_review_preserves_edits']
             import wave
             long_sample = Path(folder) / 'three-windows.wav'
             with wave.open(str(sample), 'rb') as source, wave.open(str(long_sample), 'wb') as output:
@@ -193,6 +195,8 @@ def verify(image):
                 'forced_app_recovery': 'passed',
                 'live_completed_rows': True, 'fixed_speakers_limited': True, 'active_model_and_device_visible': True,
                 'offline_speaker_audit': True, 'developer_details_available': True, 'expected_count_is_hint': True,
+                'single_window_skips_er': True, 'resident_er_reused': True,
+                'expanded_progress_details': True, 'range_review_preserves_edits': True,
                 'speaker_audit_recovered': True,
                 'whisper_metal': os.environ.get('YOHO_MAC_WHISPER_METAL') == '1',
             }, indent=2), encoding='utf-8')

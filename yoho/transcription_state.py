@@ -206,8 +206,22 @@ class TranscriptionState(QFrame):
         self.coverage = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
         self.window_detail = QLabel(alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
         self.note = QLabel(alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
-        for row, detail in enumerate((self.detail, self.coverage, self.window_detail, self.note), 3):
-            self.information.addWidget(detail, row, 0, 1, 3)
+        self.current_stage = QLabel(alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
+        self.current_stage.setAccessibleName('현재 작업')
+        self.details_toggle = QPushButton('상세히 보기')
+        self.details_toggle.setObjectName('plain')
+        self.details_toggle.setCheckable(True)
+        self.details_toggle.toggled.connect(self.set_details_open)
+        self.details_panel = QWidget()
+        details_layout = QVBoxLayout(self.details_panel)
+        details_layout.setContentsMargins(0, 0, 0, 0)
+        details_layout.setSpacing(2)
+        for detail in (self.model_device, self.detail, self.coverage, self.window_detail, self.note):
+            details_layout.addWidget(detail)
+        for row, widget in enumerate((self.heading, self.rings, self.current_stage,
+                                      self.details_toggle, self.details_panel)):
+            self.information.addWidget(widget, row, 0, 1, 1, Qt.AlignmentFlag.AlignHCenter)
+        self.details_panel.hide()
         self.stop = QPushButton('중단')
         self.stop.setObjectName('stopButton')
         self.stop.clicked.connect(stop)
@@ -224,6 +238,10 @@ class TranscriptionState(QFrame):
         self.data = {}
         self.stage = ''
 
+    def set_details_open(self, opened):
+        self.details_panel.setVisible(opened)
+        self.details_toggle.setText('상세 정보 접기' if opened else '상세히 보기')
+
     def update_state(self, theme, compact, data, *, first_window=0, resuming=False, stopping=False,
                      note='', stage='', model_device='', show_enabled=False):
         view = theme, compact
@@ -231,11 +249,6 @@ class TranscriptionState(QFrame):
             self.view = view
             size = 78 if compact else 150
             self.heading.setStyleSheet(f'font-size:{18 if compact else 24}px;font-weight:700;')
-            for index, widget in enumerate((self.heading, self.rings, self.model_device)):
-                self.information.removeWidget(widget)
-                row, column = (0, index) if compact else (index, 0)
-                self.information.addWidget(widget, row, column, 1, 1 if compact else 3,
-                                           Qt.AlignmentFlag.AlignHCenter)
             self.picture.setPixmap(artwork(theme).scaled(
                 size, size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
             bg, edge = ('#141B2F', '#2C3B5C') if theme == 'dark' else ('#FFFAF6', '#EFDFD4')
@@ -246,9 +259,10 @@ class TranscriptionState(QFrame):
         self.data = data
         self.stage = stage
         self.heading.setText('화자 연결 중' if data.get('asr_complete') else '이어서 전사 중' if resuming else '전사 중')
+        self.current_stage.setText('안전하게 중단하는 중…' if stopping else stage or '녹음 준비 중…')
         completed, total = self.rings.set_progress(data, theme, first_window, max_width=216 if compact else 480)
         self.detail.setText('전사 완료' if data.get('asr_complete') else
-                            f'{completed}/{total} 구간 완료' if total > 1 else '녹음 전체 처리 중')
+                            f'나눠서 처리 중 · {completed}/{total} 구간 완료' if total > 1 else '녹음 전체 처리 중')
         windows = data.get('windows') or ()
         duration = data.get('duration', 0)
         done = length(windows[index] for index in completed_window_indices(data)) if windows else data.get('until', 0)
