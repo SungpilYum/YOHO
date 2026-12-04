@@ -293,8 +293,8 @@ class WorkPane(MainWindow):
             self.transcription_note = ''
             self.transcription_stage = '녹음 준비 중…'
             self.transcription_device = ''
-            self.live_view_opened = self.live_transcript = self.resuming_transcription
             self.live_units = self.saved_units(saved) if saved is not None else 0
+            self.live_view_opened = self.live_transcript = bool(self.resuming_transcription and self.live_units)
             self.live_speaker_revision = self.transcription_progress.get('speaker_revision', 0)
             self.pending_live_snapshot = None
             self.transcript_state.rings.row.selection = None
@@ -452,14 +452,12 @@ class WorkPane(MainWindow):
     @staticmethod
     def saved_units(snapshot):
         data = snapshot.resume_data
-        windows = data.get('windows') or ()
-        if len(windows) > 1:
-            return len(completed_window_indices(data))
-        if data.get('asr_complete'):
-            return int(bool(snapshot.segments))
-        if data.get('signature', {}).get('engine') == 'turbo':
-            return sum(not row.revision_unmatched for row in snapshot.segments)
-        return 0
+        if not (data.get('completed') or data.get('asr_complete') or
+                data.get('signature', {}).get('engine') == 'turbo'):
+            return 0
+        drafts = set(data.get('draft_ids') or ())
+        return sum(bool(row.text.strip()) and not row.revision_unmatched and row.id not in drafts
+                   for row in snapshot.segments)
 
     def publish_live_snapshot(self):
         if self.worker is None or not self.live_transcript or self.pending_live_snapshot is None:
@@ -476,7 +474,7 @@ class WorkPane(MainWindow):
             self.table.verticalScrollBar().setValue(scroll)
 
     def show_completed_transcript(self):
-        if self.worker is not None and (self.live_units or self.resuming_transcription):
+        if self.worker is not None and self.live_units:
             self.live_view_opened = self.live_transcript = True
             self.publish_live_snapshot()
             self.update_transcript_view()
@@ -535,7 +533,7 @@ class WorkPane(MainWindow):
                                                resuming=self.resuming_transcription, stopping=stopping,
                                                note=self.transcription_note, stage=self.transcription_stage,
                                                model_device=self.transcription_device,
-                                               show_enabled=bool(self.live_units or self.resuming_transcription))
+                                               show_enabled=bool(self.live_units))
         self.transcript_view.setCurrentIndex(int(illustrated))
         self.table.setVisible(not illustrated)
         draft_ids = set(data.get('draft_ids', ())) if reviewing else set()
@@ -614,7 +612,9 @@ class WorkPane(MainWindow):
         self.speaker_settings_action.setVisible(available and self.preferences.engine != 'turbo')
         self.resume_action.setVisible(available and self.can_resume_audio())
         has_previous_work = bool(self.doc and (self.doc.segments or self.doc.resume_data))
-        self.start_action.setText("처음부터 전사…" if has_previous_work else "전사 시작")
+        empty = bool(self.doc and not self.doc.segments and self.doc.resume_data.get('empty_windows'))
+        self.start_action.setText('다시 전사…' if empty else
+                                  '처음부터 전사…' if has_previous_work else '전사 시작')
         self.start_action.setVisible(available)
         if hasattr(self, 'transcript_view'):
             self.update_transcript_view()

@@ -30,6 +30,7 @@ class RingRow(QWidget):
         self.selection = None
         self.numbers = (None,)
         self.completed = set()
+        self.empty = set()
         self.active = None
         self.theme = 'light'
         self.angle = 0
@@ -40,10 +41,11 @@ class RingRow(QWidget):
             self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self.setAccessibleName('구간 선택')
 
-    def set_progress(self, theme, numbers, completed, *, indeterminate):
+    def set_progress(self, theme, numbers, completed, *, indeterminate, empty=()):
         self.theme = theme
         self.numbers = (None,) if indeterminate else numbers
         self.completed = completed
+        self.empty = set(empty)
         self.active = next((index for index in self.numbers if index not in completed), None)
         if self.selection not in self.numbers:
             self.selection = None
@@ -108,7 +110,13 @@ class RingRow(QWidget):
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.setPen(QPen(QColor(fill), 1))
                 painter.drawEllipse(ring.adjusted(-3, -3, 3, 3))
-            if number in self.completed:
+            if number in self.empty:
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.setPen(QPen(QColor('#EF6B65'), 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                painter.drawEllipse(ring)
+                painter.drawLine(QPointF(x, 11), QPointF(x, 16))
+                painter.drawPoint(QPointF(x, 20))
+            elif number in self.completed:
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(QColor(fill))
                 painter.drawEllipse(ring)
@@ -161,7 +169,9 @@ class ChunkRings(QScrollArea):
         total = len(data.get('windows') or ())
         completed = completed_window_indices(data)
         previous = self.row.active
-        self.row.set_progress(theme, tuple(range(first_window, total)), completed, indeterminate=total <= 1)
+        empty = set(data.get('empty_windows') or ()) & completed
+        self.row.set_progress(theme, tuple(range(first_window, total)), completed,
+                              indeterminate=total <= 1 and not empty, empty=empty)
         if not self.row.numbered:
             self.setFixedWidth(min(max_width, max(64, self.row.minimumWidth())))
         if self.row.active != previous:
@@ -208,6 +218,8 @@ class TranscriptionState(QFrame):
         self.note = QLabel(alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
         self.current_stage = QLabel(alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
         self.current_stage.setAccessibleName('현재 작업')
+        self.empty_notice = QLabel(alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
+        self.empty_notice.hide()
         self.details_toggle = QPushButton('상세히 보기')
         self.details_toggle.setObjectName('plain')
         self.details_toggle.setCheckable(True)
@@ -218,7 +230,7 @@ class TranscriptionState(QFrame):
         details_layout.setSpacing(2)
         for detail in (self.model_device, self.detail, self.coverage, self.window_detail, self.note):
             details_layout.addWidget(detail)
-        for row, widget in enumerate((self.heading, self.rings, self.current_stage,
+        for row, widget in enumerate((self.heading, self.rings, self.current_stage, self.empty_notice,
                                       self.details_toggle, self.details_panel)):
             self.information.addWidget(widget, row, 0, 1, 1, Qt.AlignmentFlag.AlignHCenter)
         self.details_panel.hide()
@@ -261,6 +273,11 @@ class TranscriptionState(QFrame):
         self.heading.setText('화자 연결 중' if data.get('asr_complete') else '이어서 전사 중' if resuming else '전사 중')
         self.current_stage.setText('안전하게 중단하는 중…' if stopping else stage or '녹음 준비 중…')
         completed, total = self.rings.set_progress(data, theme, first_window, max_width=216 if compact else 480)
+        empty = len(self.rings.row.empty)
+        self.empty_notice.setText(f'대사를 읽지 못한 구간 {empty}개' if empty and show_enabled
+                                  else f'대사를 읽지 못한 구간 {empty}개 · 표시할 대사를 기다리는 중' if empty
+                                  else '아직 저장된 대사가 없습니다.' if completed and not show_enabled else '')
+        self.empty_notice.setVisible(bool(self.empty_notice.text()))
         self.detail.setText('전사 완료' if data.get('asr_complete') else
                             f'나눠서 처리 중 · {completed}/{total} 구간 완료' if total > 1 else '녹음 전체 처리 중')
         windows = data.get('windows') or ()
@@ -276,6 +293,7 @@ class TranscriptionState(QFrame):
         self.stop.setText('중단 중…' if stopping else '중단')
         self.stop.setEnabled(not stopping)
         self.show_transcript.setEnabled(show_enabled)
+        self.show_transcript.setToolTip('저장된 대사가 생기면 열 수 있습니다.' if not show_enabled else '')
 
     def update_window_detail(self, _selected=None):
         windows = self.data.get('windows') or ()
@@ -284,7 +302,9 @@ class TranscriptionState(QFrame):
         detail = self.stage
         if index is not None and index < len(windows):
             start, end = windows[index]
-            if index in row.completed:
+            if index in row.empty:
+                detail = '대사를 읽지 못함'
+            elif index in row.completed:
                 detail = '저장됨'
             elif index != row.active:
                 detail = '대기 중'

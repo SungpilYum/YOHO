@@ -171,3 +171,34 @@ def test_live_transcript_opens_by_choice_and_excludes_private_drafts(tmp_path, m
     pane.worker = None
     pane.dirty = False
     window.close()
+
+
+def test_empty_first_window_cannot_open_a_blank_transcript(tmp_path):
+    from types import SimpleNamespace
+
+    app = QApplication.instance() or QApplication([])
+    window = Workbench(workspace_root=tmp_path / 'work', preferences=Preferences())
+    window.show()
+    pane = window.add_tab('작업')
+    window.activate_tab(pane)
+    pane.doc = Transcript('audio.wav', processing_state='transcribing')
+    pane.worker = SimpleNamespace()
+    pane.job_panel.kind = 'convert'
+    data = {'windows': [[0, 10], [10, 20]], 'completed': [0], 'empty_windows': [0], 'duration': 20}
+    try:
+        pane.receive_transcription_snapshot(Transcript('audio.wav', processing_state='transcribing', resume_data=data))
+        assert not pane.transcript_state.show_transcript.isEnabled()
+        assert pane.transcript_state.rings.row.empty == {0}
+        assert '대사를 읽지 못한 구간 1개' in pane.transcript_state.empty_notice.text()
+        pane.show_completed_transcript()
+        assert pane.table.isHidden()
+        row = Segment(12, 15, '저장된 대사', 'A')
+        pane.receive_transcription_snapshot(Transcript('audio.wav', [row], processing_state='transcribing',
+                                            resume_data={**data, 'completed': [0, 1]}))
+        assert pane.transcript_state.show_transcript.isEnabled()
+        pane.show_completed_transcript()
+        assert pane.table.isVisible() and pane.table.item(0, 3).text() == '저장된 대사'
+    finally:
+        pane.worker = None
+        pane.dirty = False
+        window.close()

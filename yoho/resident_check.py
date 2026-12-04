@@ -24,6 +24,13 @@ def run(audio, root, report):
     result = {'ok': False}
     window = None
     try:
+        from .domain import Segment, Transcript
+        from .workbench import WorkPane
+
+        progress = {'windows': [[0, 5], [5, 10]], 'completed': [0], 'empty_windows': [0]}
+        assert WorkPane.saved_units(Transcript('audio', resume_data=progress)) == 0
+        progress['completed'] = [0, 1]
+        assert WorkPane.saved_units(Transcript('audio', [Segment(6, 8, '저장된 대사')], resume_data=progress)) == 1
         key = os.environ.get('YOHO_RESIDENT_ENGINE', 'moss')
         preferences = Preferences(language='en', engine=key)
         apply_theme(preferences)
@@ -162,6 +169,7 @@ def run(audio, root, report):
                       new_work_action=True, wide_round_logo=True, moss_speaker_labels=True,
                       single_window_skips_er=True, resident_er_reused=True, expanded_progress_details=True,
                       range_review_preserves_edits=True,
+                      empty_window_stays_on_progress=True,
                       model_switch_prepared=switched)
     except Exception:
         result['error'] = traceback.format_exc()
