@@ -128,7 +128,7 @@ def verify(image):
                     assert data['saved_speakers_visible'] and data['resume_button_visible']
                 print(filename, json.dumps(data, ensure_ascii=False), flush=True)
             chrome = reports / 'editor-window.json'
-            run([executable, '--row-editor-smoke', sample.resolve(), Path(folder) / 'editor-window-work', chrome],
+            run([executable, '--window-frame-smoke', sample.resolve(), Path(folder) / 'editor-window-work', chrome],
                 env=env, timeout=120)
             editor_window = json.loads(chrome.read_text(encoding='utf-8'))
             assert editor_window['ok'] and editor_window['frameless_maximize_restore']

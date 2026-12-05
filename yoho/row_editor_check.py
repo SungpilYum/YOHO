@@ -84,6 +84,56 @@ def visual_theme_check(app, shell, pane):
     return report
 
 
+def check_window_frame(app, shell):
+    assert shell.windowFlags() & Qt.WindowType.FramelessWindowHint
+    shell.window_chrome.maximize.click()
+    wait(app, shell.isMaximized)
+    shell.window_chrome.maximize.click()
+    wait(app, lambda: not shell.isMaximized())
+
+
+def check_live_speaker_controls(app, pane):
+    app.processEvents()
+    buttons = pane.names_btn.x(), pane.speaker_colors_toggle.x()
+    assert pane.names_btn.isVisible() and pane.speaker_colors_toggle.isVisible()
+    assert buttons[1] > buttons[0]
+    pane.worker, pane.job_panel.kind, pane.live_units = object(), 'convert', 1
+    try:
+        pane.show_completed_transcript()
+        app.processEvents()
+        assert pane.status.isHidden()
+        assert (pane.names_btn.x(), pane.speaker_colors_toggle.x()) == buttons
+    finally:
+        pane.worker, pane.job_panel.kind = None, None
+        pane.update_transcript_view()
+
+
+def run_window_frame(audio, root, report):
+    app = QApplication([])
+    app.setQuitOnLastWindowClosed(False)
+    shell = Workbench(preferences=Preferences(), workspace_root=root, preview=True)
+    shell.show()
+    result = {'ok': False}
+    try:
+        check_window_frame(app, shell)
+        assert shell.open_source(audio)
+        pane = shell.active
+        errors = []
+        pane.show_error = errors.append
+        wait(app, lambda: pane.workspace.path is not None or bool(errors))
+        assert not errors, errors
+        pane.doc.segments = [Segment(0, 2, '첫 발화', 'A'), Segment(2, 4, '둘째 발화', 'B')]
+        pane.refresh_table()
+        check_live_speaker_controls(app, pane)
+        result.update(ok=True, frameless_maximize_restore=True, live_speaker_controls_right=True)
+    except Exception:
+        result['error'] = traceback.format_exc()
+    finally:
+        report.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
+        shell.close()
+    return 0 if result['ok'] else 1
+
+
 def run(audio, root, report):
     class SmokePreferences(Preferences):
         @staticmethod
@@ -97,11 +147,7 @@ def run(audio, root, report):
     shell.show()
     result = {'ok': False}
     try:
-        assert shell.windowFlags() & Qt.WindowType.FramelessWindowHint
-        shell.window_chrome.maximize.click()
-        wait(app, shell.isMaximized)
-        shell.window_chrome.maximize.click()
-        wait(app, lambda: not shell.isMaximized())
+        check_window_frame(app, shell)
         assert shell.open_source(audio)
         pane = shell.active
         wait(app, lambda: pane.workspace.path is not None and pane.player.duration() >= 6000)
@@ -153,9 +199,8 @@ def run(audio, root, report):
         pane.player.pause()
 
         def select_split():
-            modal = QApplication.activeModalWidget()
-            if not isinstance(modal, RowTimeDialog):
-                QTimer.singleShot(10, select_split)
+            modal = next((child for child in pane.findChildren(RowTimeDialog) if child.split and child.isVisible()), None)
+            if modal is None:
                 return
             modal.timeline.set_handle(0, 3000)
             press(modal.timeline, Qt.Key.Key_Return)
@@ -169,17 +214,7 @@ def run(audio, root, report):
         pane.update_editor_header()
         assert pane.new_transcription.text() == '새 전사' and pane.new_transcription.isVisible()
         assert pane.new_transcription.width() >= pane.new_transcription.sizeHint().width()
-        app.processEvents()
-        buttons = pane.names_btn.x(), pane.speaker_colors_toggle.x()
-        pane.worker, pane.job_panel.kind, pane.live_units = object(), 'convert', 1
-        try:
-            pane.show_completed_transcript()
-            app.processEvents()
-            assert pane.status.isHidden()
-            assert (pane.names_btn.x(), pane.speaker_colors_toggle.x()) == buttons
-        finally:
-            pane.worker, pane.job_panel.kind = None, None
-            pane.update_transcript_view()
+        check_live_speaker_controls(app, pane)
         themes = visual_theme_check(app, shell, pane)
         assert pane.save_work()
         result.update(ok=True, frameless_maximize_restore=True, live_speaker_controls_right=True,

@@ -29,6 +29,7 @@ def test_launch_artwork_and_model_switch_have_distinct_window_frames():
         messages.put(('ready', {'device': 'cpu'}))
         wait(app, lambda: not splash.isVisible())
         assert splash.result() == QDialog.DialogCode.Accepted
+        assert splash.bar.value() == 100
     finally:
         splash.reject()
         splash.worker.wait(2000)

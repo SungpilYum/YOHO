@@ -1657,6 +1657,9 @@ class MainWindow(QMainWindow):
 
 
 def main(*, light=False):
+    if len(sys.argv) == 5 and sys.argv[1] == '--window-frame-smoke':
+        from .row_editor_check import run_window_frame
+        sys.exit(run_window_frame(*(Path(arg) for arg in sys.argv[2:])))
     if len(sys.argv) == 5 and sys.argv[1] == '--row-editor-smoke':
         from .row_editor_check import run
         sys.exit(run(*(Path(arg) for arg in sys.argv[2:])))

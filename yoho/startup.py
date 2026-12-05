@@ -125,6 +125,8 @@ class StartupDialog(QDialog):
         if not self.closing:
             self.detail.setText('모델 준비 완료' if self.switching else '들을 준비가 됐어요!')
             self.update_stage(100, '전사 준비 완료')
+            self.progress_animation.stop()
+            self.bar.setValue(100)
 
     def preparation_failed(self, message):
         if not self.closing:
