@@ -88,7 +88,8 @@ def window_groups(windows, batch_size):
                                   for start in range(1, len(windows), batch_size)]
 
 
-def transcription_prompt(language, num_speakers=None, hotwords='', repair=False, complete=False, *, speaker_policy=None):
+def transcription_prompt(language, num_speakers=None, hotwords='', repair=False, complete=False, *,
+                         speaker_policy=None, require_timestamps=False):
     from .transcription_language import language_instruction
     prompt = DEFAULT_PROMPT + language_instruction(language)
     if num_speakers and speaker_policy == 'hint':
@@ -102,6 +103,8 @@ def transcription_prompt(language, num_speakers=None, hotwords='', repair=False,
         prompt += ' 严格使用 [起始时间][S01]原文[结束时间] 格式，每一段都必须包含说话人编号。韩语正文必须使用한글，禁止英语翻译。'
     if complete:
         prompt += ' 请从开头转写到这段音频的最后一句话。重复说过的话也要逐次保留时间戳，不要省略，也不要提前结束。'
+    if require_timestamps:
+        prompt += ' 每段严格输出 [起始秒数][S01]说出的原话[结束秒数]。开始和结束的秒数都必须放在方括号内。禁止省略时间戳。'
     return prompt
 
 
@@ -111,7 +114,8 @@ def transcribe(audio, language, num_speakers, hotwords, status, progress, cancel
                window_limit=None, speaker_policy=None, embedding=None):
     from .moss_job import transcribe_moss
     return transcribe_moss(audio, language, num_speakers, hotwords, status, progress, cancel,
-                           partial, resume, execution, profile, key, memory_policy, window_limit, speaker_policy, embedding)
+                           partial, resume, execution, profile, key, memory_policy, window_limit, speaker_policy, embedding,
+                           speaker_progress=speaker_progress)
 
 
 def prepare_model(device, dtype, report=lambda *_: None):

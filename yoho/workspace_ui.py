@@ -194,7 +194,7 @@ class WorkspaceController(QObject):
         if self.file_lock is not None:self.file_lock.unlock()
         self.file_lock=None;self.path=None
 
-    def open_audio(self, audio, imported=None, portable_path=None, requested_work=None):
+    def open_audio(self, audio, imported=None, portable_path=None, requested_work=None, *, create_new=False):
         self.cancel_lookup();self.release()
         self.audio=Path(audio).resolve();self.identity=None;self.bookmark={}
         self.pending_position=None
@@ -213,15 +213,15 @@ class WorkspaceController(QObject):
         thread=WorkspaceLookup(self.store,self.audio)
         token=self.lookup_token
         self.lookup=thread;self.lookups.add(thread)
-        thread.result.connect(lambda result:self.lookup_result(token,result,imported,requested_work))
+        thread.result.connect(lambda result:self.lookup_result(token,result,imported,requested_work,create_new))
         thread.error.connect(lambda message:self.lookup_error(token,message))
         thread.finished.connect(lambda:self.lookup_finished(thread))
         thread.start();self.update_controls()
         return True
 
-    def lookup_result(self, token, result, imported, requested_work):
+    def lookup_result(self, token, result, imported, requested_work, create_new=False):
         try:
-            self.lookup_done(token,result,imported,requested_work)
+            self.lookup_done(token,result,imported,requested_work,create_new)
         except Exception as exc:
             self.suspended=False
             self.window.transcribe_btn.setEnabled(False)
@@ -240,7 +240,7 @@ class WorkspaceController(QObject):
         self.window.status.setText(message)
         self.update_controls()
 
-    def lookup_done(self, token, result, imported, requested_work):
+    def lookup_done(self, token, result, imported, requested_work, create_new=False):
         if token!=self.lookup_token or self.closed:return
         self.lookup=None
         self.identity,items=result
@@ -253,7 +253,7 @@ class WorkspaceController(QObject):
         elif imported is not None:
             self.create_work(imported)
             self.window.status.setText('프로젝트를 내부 작업으로 가져왔습니다. 이후 수정은 자동 저장됩니다.')
-        elif not items:
+        elif create_new or not items:
             if self.window.light:
                 self.save_status.setText('연결된 작업 없음')
                 self.window.status.setText('이 녹음의 YOHO 작업 파일을 열어 교정하세요.')

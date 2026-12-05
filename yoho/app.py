@@ -1,5 +1,8 @@
 import sys
+from collections import deque
+from copy import deepcopy
 from pathlib import Path
+from time import monotonic
 from PySide6.QtCore import Qt, QUrl, QTimer, QSignalBlocker, Signal
 from PySide6.QtGui import QAction, QKeySequence, QIcon, QPixmap, QPainter, QPen, QColor
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
@@ -10,12 +13,13 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
 from .domain import Transcript, timestamp
 from .text_format import format_fillers
 from . import __version__
-from .preferences import Preferences
+from .preferences import DEVELOPER_ENGINES, Preferences
 from .dialogs import SettingsDialog, SpeakerNamesDialog, ExportDialog
 from .worker import Worker
 from . import engine
 from .theme import apply_theme, set_button_role, TranscriptDelegate, SPEAKER_ID_ROLE, SPEAKER_NAME_ROLE
-from .correction import CorrectionTable, CorrectionTextEdit, EDIT_COLUMNS
+from .correction import CorrectionTable, CorrectionTextEdit, EDIT_COLUMNS, ROW_SHORTCUTS
+from .transcript_rows import RowEdit, insertion_bounds, merged_row, split_row
 from .workspace_ui import WorkspaceController
 
 AUDIO_EXTENSIONS = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".wma", ".mp4", ".mov", ".m4v"}
@@ -31,11 +35,13 @@ class MainWindow(QMainWindow):
     show_transcription_updates = True
     ready_to_transcribe = '준비됐습니다. 시작을 누르면 변환하고 작업을 자동 저장합니다.'
 
-    def __init__(self, preferences=None, workspace_root=None, workspace_enabled=True, *, light=False, inference=None):
+    def __init__(self, preferences=None, workspace_root=None, workspace_enabled=True, *, light=False, inference=None,
+                 apply_initial_theme=True):
         super().__init__()
         self.light, self.inference = light, inference
         self.preferences = preferences if preferences is not None else Preferences.load()
-        apply_theme(self.preferences)
+        if apply_initial_theme:
+            apply_theme(self.preferences)
         if not light:
             from .expressions import ready as expressions_ready
             if not expressions_ready():self.preferences.expressions=False
@@ -45,6 +51,8 @@ class MainWindow(QMainWindow):
         self.doc, self.project_path, self.worker = None, None, None
         self.dirty, self.segment_end = False, None
         self._text_edits = set()
+        self._correction_undo = deque(maxlen=10)
+        self._correction_redo = deque(maxlen=10)
         self._refresh_pending = False
         self._playing_row = -1
         self._compact_header = False
@@ -164,11 +172,18 @@ class MainWindow(QMainWindow):
         result_header.addStretch()
         self.names_btn = self.button("화자 이름", self.rename_speakers, result_header)
         self.names_btn.setEnabled(False)
+        self.speaker_colors_toggle = QCheckBox('화자 색상')
+        self.speaker_colors_toggle.setObjectName('speakerColors')
+        self.speaker_colors_toggle.setToolTip('화자별 행 배경과 왼쪽 색 띠 표시')
+        self.speaker_colors_toggle.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.speaker_colors_toggle.setChecked(self.preferences.speaker_colors)
+        self.speaker_colors_toggle.toggled.connect(self.set_speaker_colors)
+        result_header.addWidget(self.speaker_colors_toggle)
         self.expressions_btn = self.button("비언어 분석", self.analyze_expressions, result_header)
         self.expressions_btn.setEnabled(False)
         self.expressions_btn.hide()
         result_layout.addLayout(result_header)
-        self.correction_legend = QLabel("더블클릭: 듣기·교정   AI / 연필 클릭: 버전 전환   Enter / Shift+Enter: 같은 위치에서 다음 / 이전   Tab: 열 이동   Ctrl+휠: 글자 크기   Ctrl+Enter: 줄바꿈   열 제목 우클릭: 숨기기·복원")
+        self.correction_legend = QLabel("더블클릭: 듣기·교정   AI / 연필 클릭: 버전 전환   Enter / Shift+Enter: 같은 위치에서 다음 / 이전   Tab: 열 이동   화자 칸 숫자키: 1=A, 2=B, 3=C   Ctrl+휠: 글자 크기   Ctrl+Enter: 줄바꿈   열 제목 우클릭: 숨기기·복원")
         if sys.platform == 'darwin':
             self.correction_legend.setText(self.correction_legend.text().replace('Ctrl+', '⌘+'))
         self.correction_legend.setObjectName("correctionLegend")
@@ -339,6 +354,22 @@ class MainWindow(QMainWindow):
         except OSError as exc:
             self.status.setText(f'글자 크기 설정을 저장하지 못했습니다: {exc}')
 
+    def set_speaker_colors(self, enabled):
+        self.preferences.speaker_colors = enabled
+        self.refresh_speaker_colors()
+        try:
+            self.preferences.save()
+        except OSError as exc:
+            self.status.setText(f'화자 색상 설정을 저장하지 못했습니다 · {exc}')
+
+    def refresh_speaker_colors(self):
+        with QSignalBlocker(self.speaker_colors_toggle):
+            self.speaker_colors_toggle.setChecked(self.preferences.speaker_colors)
+        delegate = self.table.itemDelegate()
+        if delegate.editing_cell() is not None and isinstance(delegate.active_editor, CorrectionTextEdit):
+            delegate.style_text_editor(delegate.active_editor, delegate.active_editor.column)
+        self.table.viewport().update()
+
     def dragEnterEvent(self, event):
         urls = event.mimeData().urls()
         if self.worker is None and len(urls) == 1 and urls[0].isLocalFile() and supported_file(urls[0].toLocalFile()):
@@ -371,7 +402,7 @@ class MainWindow(QMainWindow):
         if path:
             self.load_path(Path(path))
 
-    def load_path(self, path):
+    def load_path(self, path, *, create_new=False):
         if self.worker or not supported_file(path):
             self.status.setText("지원하는 녹음 또는 YOHO 프로젝트 한 개를 선택하세요.")
             return False
@@ -392,7 +423,7 @@ class MainWindow(QMainWindow):
                 self.doc, self.project_path = doc, path
             else:
                 if self.workspace.enabled:
-                    return self.workspace.open_audio(path)
+                    return self.workspace.open_audio(path, create_new=create_new)
                 self.doc, self.project_path = Transcript(str(path.resolve())), None
             self.set_doc()
             self.status.setText("화자 수를 선택하고 시작을 누르세요." if not self.doc.segments else "프로젝트를 불러왔습니다.")
@@ -408,6 +439,8 @@ class MainWindow(QMainWindow):
 
     def set_doc(self):
         self._retranscription_edits={};self._retranscription_map={}
+        self._correction_undo.clear()
+        self._correction_redo.clear()
         self.table.itemDelegate().close_active()
         self._text_edits = {s.id for s in self.doc.segments if s.text_edited}
         self.player.stop()
@@ -503,7 +536,7 @@ class MainWindow(QMainWindow):
         detail = f" · 화자 {self.doc.detected_speakers}명" if self.doc.detected_speakers is not None else ""
         phase = {"transcribing": " · 음성 변환 중", "expressions": " · 비언어 분석 중", "cancelled": " · 중단됨", "error": " · 처리 중 오류"}.get(self.doc.processing_state, "")
         self.count.setText(f"{len(self.doc.segments)}개 구간{detail}{phase}")
-        if self.doc.resume_data and not self.doc.resume_data.get('complete'):
+        if 'until' in self.doc.resume_data and not self.doc.resume_data.get('complete'):
             self.count.setText(self.count.text()+f" · {timestamp(self.doc.resume_data.get('until',0))}까지 변환 저장")
         unmatched=sum(s.revision_unmatched for s in self.doc.segments)
         if unmatched:self.count.setText(self.count.text()+f' · 이전 수정 {unmatched}개 연결 확인 필요')
@@ -670,7 +703,7 @@ class MainWindow(QMainWindow):
         if play:
             self.play_segment(row)
 
-    def advance_correction(self, segment_id, col, rows, columns, anchor_y=None):
+    def correction_target(self, segment_id, col, rows, columns):
         row = self.correction_row(segment_id)
         if row is None:
             return
@@ -679,16 +712,102 @@ class MainWindow(QMainWindow):
         if not visible:return
         current=min(range(len(visible)),key=lambda i:abs(visible[i]-col))
         target_col=visible[max(0,min(len(visible)-1,current+columns))]
+        return self.doc.segments[target_row].id, target_col
+
+    def advance_correction(self, segment_id, col, rows, columns, anchor_y=None):
+        target = self.correction_target(segment_id, col, rows, columns)
+        if target is None:
+            return
         if anchor_y is None:
-            anchor_y = self.table.rowViewportPosition(row)
-        self.begin_correction(self.doc.segments[target_row].id,target_col,play=target_row != row,anchor_y=anchor_y)
+            anchor_y = self.table.rowViewportPosition(self.correction_row(segment_id))
+        self.begin_correction(*target, play=target[0] != segment_id, anchor_y=anchor_y)
+
+    def correction_state(self, segment_id, col):
+        from .revisions import FIELDS
+
+        index = self.correction_row(segment_id)
+        if index is None:
+            return
+        row = self.doc.segments[index]
+        field = FIELDS[col]
+        source = 'expression_source' if field == 'expression' else field + '_edited'
+        return (getattr(row, field), getattr(row, source), deepcopy(row.versions.get(field)), dict(row.reviewed))
+
+    def record_correction(self, segment_id, col, before, direction, anchor_y):
+        after = self.correction_state(segment_id, col)
+        target = self.correction_target(segment_id, col, *direction)
+        if before is not None and after != before and target is not None:
+            self.push_correction((segment_id, col, before, after, target, anchor_y))
+
+    def push_correction(self, entry):
+        self._correction_undo.append(entry)
+        self._correction_redo.clear()
+
+    def replay_correction(self, redo):
+        history = self._correction_redo if redo else self._correction_undo
+        if not history or not self.apply_correction(history[-1], redo):
+            return False
+        (self._correction_undo if redo else self._correction_redo).append(history.pop())
+        return True
+
+    def can_replay_correction(self, redo):
+        return bool(self._correction_redo if redo else self._correction_undo)
+
+    def apply_correction(self, entry, redo):
+        from .revisions import FIELDS, apply
+
+        if isinstance(entry, RowEdit):
+            return self.apply_row_edit(entry, redo)
+        segment_id, col, before, after, target, anchor_y = entry
+        index = self.correction_row(segment_id)
+        if index is None:
+            return False
+        self.table.itemDelegate().close_active()
+        row = self.doc.segments[index]
+        field = FIELDS[col]
+        source = 'expression_source' if field == 'expression' else field + '_edited'
+        saved, previous = (after, before) if redo else (before, after)
+        value, edit_source, version, reviewed = saved
+        current_version = row.versions.get(field) or {}
+        incoming_ai = current_version.get('ai')
+        previous_ai = (previous[2] or {}).get('ai', previous[0])
+        setattr(row, field, value)
+        setattr(row, source, edit_source)
+        if version is None:
+            row.versions.pop(field, None)
+        else:
+            row.versions[field] = deepcopy(version)
+        if incoming_ai is not None and incoming_ai != previous_ai:
+            from .revisions import revision
+
+            active = revision(row, field)
+            active['ai'] = incoming_ai
+            if 'ai_history' in current_version:
+                active['ai_history'] = deepcopy(current_version['ai_history'])
+            apply(row, field, active['active'])
+        for name in before[3].keys() | after[3].keys():
+            if before[3].get(name) != after[3].get(name):
+                row.reviewed[name] = reviewed.get(name, '')
+        if col == 3:
+            if row.text_edited:
+                self._text_edits.add(segment_id)
+            else:
+                self._text_edits.discard(segment_id)
+        if self.doc.detected_speakers is not None:
+            self.doc.detected_speakers = len({s.speaker for s in self.doc.segments if s.speaker != '미지정'})
+        self.dirty = True
+        self.refresh_count()
+        self.workspace.mark(data=True)
+        self.begin_correction(*(target if redo else (segment_id, col)), anchor_y=anchor_y)
+        self.workspace.save_now()
+        return True
 
     def commit_correction(self, segment_id, col, value):
         row = self.correction_row(segment_id)
         if row is None:
             return
         if col == 2:
-            self.assign_speaker(row,value)
+            self.assign_speaker(row, value, allow_new=True)
         elif col in (3,4):
             blocker = QSignalBlocker(self.table)
             self.table.item(row,col).setText(value)
@@ -705,8 +824,8 @@ class MainWindow(QMainWindow):
             self.workspace.save_now()
             self.table.viewport().update()
 
-    def assign_speaker(self, row, speaker):
-        if not self.doc or speaker not in self.correction_speakers():
+    def assign_speaker(self, row, speaker, *, allow_new=False):
+        if not self.doc or not speaker or (not allow_new and speaker not in self.correction_speakers()):
             return
         segment = self.doc.segments[row]
         if segment.speaker == speaker:
@@ -723,6 +842,8 @@ class MainWindow(QMainWindow):
         item.setToolTip("")
         if self.doc.detected_speakers is not None:
             self.doc.detected_speakers = len({s.speaker for s in self.doc.segments if s.speaker != "미지정"})
+        viewport = self.table.viewport()
+        viewport.update(0, self.table.rowViewportPosition(row), viewport.width(), self.table.rowHeight(row))
         self.refresh_count()
         self.dirty = True
         self.workspace.mark(data=True)
@@ -741,25 +862,255 @@ class MainWindow(QMainWindow):
         self.refresh_table()
         self.workspace.mark(data=True)
 
+    def change_rows(self, start, stop, replacement, focus_row, column):
+        from .progress import union
+
+        if not self.doc or self.worker:
+            return False
+        delegate = self.table.itemDelegate()
+        delegate.commit_active()
+        delegate.close_active()
+        rows = self.doc.segments
+        before = rows[start:stop]
+        previous = rows[start - 1].id if start else None
+        following = rows[stop].id if stop < len(rows) else None
+        before_focus = rows[focus_row].id if 0 <= focus_row < len(rows) else None
+        after_focus = replacement[0].id if replacement else following or previous
+        before_ranges = tuple(tuple(bounds) for bounds in self.doc.resume_data.get('row_edit_ranges', ()))
+        edited_times = [(row.start, row.end) for row in (*before, *replacement)]
+        after_ranges = tuple(tuple(bounds) for bounds in union([*before_ranges, *edited_times]))
+        change = RowEdit(tuple(deepcopy(before)), tuple(deepcopy(replacement)), previous, following,
+                         before_focus, after_focus, column, before_ranges, after_ranges)
+        if not self.apply_row_edit(change, True):
+            return False
+        self.push_correction(change)
+        return True
+
+    def apply_row_edit(self, change, forward):
+        if not self.doc or self.worker:
+            return False
+        before, after = (change.before, change.after) if forward else (change.after, change.before)
+        if before:
+            start = self.correction_row(before[0].id)
+        elif change.following_id is not None:
+            start = self.correction_row(change.following_id)
+        elif change.previous_id is not None:
+            previous = self.correction_row(change.previous_id)
+            start = previous + 1 if previous is not None else None
+        else:
+            start = 0
+        rows = self.doc.segments
+        if start is None or [row.id for row in rows[start:start + len(before)]] != [row.id for row in before]:
+            return False
+        self.table.itemDelegate().close_active()
+        anchor_y = self.table.rowViewportPosition(self.table.currentRow()) if self.table.currentRow() >= 0 else None
+        rows[start:start + len(before)] = deepcopy(after)
+        self._text_edits.difference_update(row.id for row in before)
+        self._text_edits.update(row.id for row in after if row.text_edited)
+        if self.doc.detected_speakers is not None:
+            self.doc.detected_speakers = len({row.speaker for row in rows if row.speaker != '미지정'})
+        data = self.doc.resume_data
+        data['row_revision'] = int(data.get('row_revision', 0)) + 1
+        data['row_edit_ranges'] = change.after_ranges if forward else change.before_ranges
+        self.dirty = True
+        self.refresh_table()
+        self.names_btn.setEnabled(bool(rows))
+        self.expressions_btn.setEnabled(bool(rows))
+        focus = change.after_focus if forward else change.before_focus
+        index = self.correction_row(focus)
+        if index is not None:
+            self.table.setCurrentCell(index, change.column)
+            self.table.scrollToItem(self.table.item(index, change.column), QAbstractItemView.ScrollHint.EnsureVisible)
+            if anchor_y is not None:
+                self.table.restore_anchor((focus, anchor_y))
+        else:
+            self.workspace.bookmark = {}
+        self.table.setFocus()
+        self.workspace.mark(data=True)
+        self.workspace.save_now(checkpoint=True)
+        return True
+
     def row_menu(self, position):
         row = self.table.indexAt(position).row()
-        if row < 0 or self.worker:
+        menu = self.transcript_row_menu(row)
+        if menu is not None:
+            menu.exec(self.table.viewport().mapToGlobal(position))
+            menu.deleteLater()
+
+    def row_column(self):
+        columns = [col for col in EDIT_COLUMNS if not self.table.columns.is_collapsed(col)]
+        col = self.table.currentColumn()
+        return col if col in columns else min(columns, key=lambda c: abs(c - 3), default=3)
+
+    def selected_row_range(self, row):
+        selected = sorted(index.row() for index in self.table.selectionModel().selectedRows())
+        if row in selected and selected == list(range(selected[0], selected[-1] + 1)):
+            return selected[0], selected[-1] + 1
+        return row, row + 1
+
+    def row_action_enabled(self, action, row):
+        if not self.doc or self.worker or row is None:
+            return False
+        count = len(self.doc.segments)
+        if action == 'insert_empty':
+            return not count
+        if not 0 <= row < count:
+            return False
+        if action == 'merge_above':
+            return row > 0
+        if action == 'merge_below':
+            return row + 1 < count
+        if action == 'merge_selected':
+            lo, hi = self.selected_row_range(row)
+            return hi - lo > 1
+        if action == 'split':
+            segment = self.doc.segments[row]
+            return round(segment.end * 1000) - round(segment.start * 1000) >= 2
+        return True
+
+    def perform_row_action(self, action, row):
+        if not self.row_action_enabled(action, row):
+            return False
+        if action in ('insert_empty', 'insert_above', 'insert_below', 'split'):
+            return self.edit_row_time(action, row)
+        column = self.row_column()
+        delegate = self.table.itemDelegate()
+        if getattr(delegate.active_editor, 'composing', False):
+            return False
+        delegate.commit_active()
+        if action == 'delete':
+            if not self.change_rows(row, row + 1, [], row, column):
+                return False
+            if self.doc.segments:
+                index = self.table.currentRow()
+                if index >= 0:
+                    segment_id = self.doc.segments[index].id
+                    anchor = self.table.rowViewportPosition(index)
+                    self.begin_correction(segment_id, column, play=True, anchor_y=anchor)
+                    # A layout where all editable columns are collapsed can still replay a row.
+                    if not self.table.itemDelegate().editing_cell():
+                        self.play_segment(index)
+            else:
+                self.segment_end = None
+                self.player.pause()
+                self._playing_row = -1
+            return True
+        if action == 'merge_above':
+            lo, hi = row - 1, row + 1
+        elif action == 'merge_below':
+            lo, hi = row, row + 2
+        else:
+            lo, hi = self.selected_row_range(row)
+        return self.change_rows(lo, hi, [merged_row(self.doc.segments[lo:hi])], row, column)
+
+    def choose_row_times(self, bounds, *, split=False):
+        from .row_time_dialog import RowTimeDialog
+
+        self.player.pause()
+        audio = self.doc.audio_path if getattr(self, 'connected', True) else None
+        dialog = RowTimeDialog(self, audio, bounds, split=split)
+        dialog.output.setVolume(self.audio_output.volume())
+        dialog.player.setPlaybackRate(self.player.playbackRate())
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        values = dialog.result_times if accepted else None
+        dialog.deleteLater()
+        return values
+
+    def edit_row_time(self, action, row):
+        from .domain import Segment
+
+        rows = self.doc.segments
+        delegate = self.table.itemDelegate()
+        editor = delegate.active_editor
+        if getattr(editor, 'composing', False):
+            return False
+        col = self.row_column()
+        split = action == 'split'
+        if split:
+            target = rows[row]
+            bounds = target.start, target.end
+            offset = None
+            if isinstance(editor, CorrectionTextEdit) and editor.column == 3 and editor.segment_id == target.id:
+                if editor.selectedText() != editor.text() or editor.selectionStart() < 0:
+                    offset = editor.cursorPosition()
+        else:
+            index = 0 if action == 'insert_empty' else row + int(action == 'insert_below')
+            before = rows[index - 1] if index else None
+            after = rows[index] if index < len(rows) else None
+            duration = self.doc.resume_data.get('duration') or self.player.duration() / 1000
+            bounds = insertion_bounds(before, after, self.player.position() / 1000, duration)
+        times = self.choose_row_times(bounds, split=split)
+        if times is None:
+            return False
+        if split:
+            delegate.commit_active()
+            return self.change_rows(row, row + 1, split_row(rows[row], times[0], offset), row, col)
+        return self.change_rows(index, index, [Segment(*times, '')], row, col)
+
+    def add_row_actions(self, menu, row, *, compact=False):
+        from .workbench_theme import PALETTES, icon
+
+        colors = PALETTES[self.preferences.theme]
+
+        def add(parent, key, text, picture):
+            entry = parent.addAction(icon(picture, colors), text)
+            if key in ROW_SHORTCUTS:
+                entry.setShortcut(QKeySequence(ROW_SHORTCUTS[key][0]))
+            entry.setEnabled(self.row_action_enabled(key, row))
+            if compact:
+                # The native text menu must finish before an action can destroy its editor.
+                entry.triggered.connect(lambda: QTimer.singleShot(0, self, lambda: self.perform_row_action(key, row)))
+            else:
+                entry.triggered.connect(lambda: self.perform_row_action(key, row))
+
+        if row < 0:
+            add(menu, 'insert_empty', '행 추가', 'row-insert-below')
+            return
+        if not compact:
+            add(menu, 'insert_above', '위에 행 추가', 'row-insert-above')
+            add(menu, 'insert_below', '아래에 행 추가', 'row-insert-below')
+            add(menu, 'split', '이 행 분할', 'row-split')
+        add(menu, 'merge_above', '위 행과 병합', 'row-merge-above')
+        add(menu, 'merge_below', '아래 행과 병합', 'row-merge-below')
+        if compact:
+            add(menu, 'delete', '이 행 삭제', 'trash')
+            extra = menu.addMenu('행 편집 더 보기')
+            add(extra, 'insert_above', '위에 행 추가', 'row-insert-above')
+            add(extra, 'insert_below', '아래에 행 추가', 'row-insert-below')
+            add(extra, 'split', '이 행 분할', 'row-split')
+            add(extra, 'merge_selected', '선택한 행 병합', 'row-merge-selected')
+        else:
+            add(menu, 'merge_selected', '선택한 행 병합', 'row-merge-selected')
+            add(menu, 'delete', '이 행 삭제', 'trash')
+
+    def add_text_row_actions(self, menu, segment_id):
+        row = self.correction_row(segment_id)
+        if row is not None and not self.worker:
+            menu.addSeparator()
+            self.add_row_actions(menu, row, compact=True)
+
+    def transcript_row_menu(self, row):
+        if not self.doc or self.worker or (row < 0 and self.doc.segments):
             return
         menu = QMenu(self)
-        action = menu.addAction("이 구간의 화자 변경…")
-        selected = sorted(index.row() for index in self.table.selectionModel().selectedRows())
-        rows = selected if row in selected and selected == list(range(selected[0], selected[-1] + 1)) else [row]
-        retry = menu.addAction('선택 구간 한국어로 다시 전사') if self.can_retranscribe_range() else None
-        chosen_action = menu.exec(self.table.viewport().mapToGlobal(position))
-        if retry is not None and chosen_action == retry:
-            self.retranscribe_range(rows)
-        elif chosen_action == action:
-            ids = list(dict.fromkeys(s.speaker for s in self.doc.segments))
-            labels = [f"{key} · {self.doc.speaker_name(key)}" for key in ids]
-            chosen, ok = QInputDialog.getItem(self, "화자 변경", "이 구간을 말한 화자", labels, editable=False)
-            if ok:
-                self.assign_speaker(row,ids[labels.index(chosen)])
-                self.refresh_table()
+        if row < 0:
+            self.add_row_actions(menu, row)
+            return menu
+        menu.addAction('이 구간의 화자 변경…', lambda: self.choose_row_speaker(row))
+        if self.can_retranscribe_range():
+            lo, hi = self.selected_row_range(row)
+            menu.addAction('선택 구간 한국어로 다시 전사', lambda: self.retranscribe_range(list(range(lo, hi))))
+        menu.addSeparator()
+        self.add_row_actions(menu, row)
+        return menu
+
+    def choose_row_speaker(self, row):
+        ids = list(dict.fromkeys(segment.speaker for segment in self.doc.segments))
+        labels = [f'{key} · {self.doc.speaker_name(key)}' for key in ids]
+        chosen, ok = QInputDialog.getItem(self, '화자 변경', '이 구간을 말한 화자', labels, editable=False)
+        if ok:
+            self.assign_speaker(row, ids[labels.index(chosen)])
+            self.refresh_table()
 
     def can_retranscribe_range(self):
         return bool(not self.light and self.doc and self.doc.segments and not self.worker
@@ -773,6 +1124,7 @@ class MainWindow(QMainWindow):
         from tempfile import TemporaryDirectory
 
         from .moss_mlx import offered
+        from .moss_presets import MOSS_PRESETS, MOSS_MLX_PRESETS
         from .preferences import default_engine
         from .startup import ensure_model
 
@@ -783,8 +1135,8 @@ class MainWindow(QMainWindow):
         if not selected:
             return
         original = self.doc.resume_data.get('signature', {}).get('engine')
-        key = original if original in ('moss', 'moss-mlx') else self.preferences.engine
-        if key == 'turbo' or (key == 'moss-mlx' and not offered()):
+        key = original if original in MOSS_PRESETS else self.preferences.engine
+        if key not in MOSS_PRESETS or (key in MOSS_MLX_PRESETS and not offered()):
             key = default_engine()
         if not ensure_model(self, self.inference, key, self.preferences.theme):
             return
@@ -817,6 +1169,9 @@ class MainWindow(QMainWindow):
                 from .startup import ensure_model
                 if not ensure_model(self, self.inference, preferences.engine, preferences.theme):
                     preferences.engine = self.preferences.engine
+                    preferences.general_engine = self.preferences.general_engine
+                    if preferences.engine in DEVELOPER_ENGINES:
+                        preferences.developer_mode = self.preferences.developer_mode
             self.preferences = preferences
             apply_theme(self.preferences)
             with QSignalBlocker(self.theme_toggle):self.theme_toggle.setChecked(self.preferences.theme=='dark')
@@ -883,7 +1238,7 @@ class MainWindow(QMainWindow):
                 self.doc.export_counseling(path, include_timestamps=dialog.timestamps.isChecked(),
                     merge_consecutive=dialog.merge_consecutive.isChecked(),
                     number_speakers=dialog.number_speakers.isChecked(),
-                    filler_parentheses=self.preferences.filler_parentheses)
+                    filler_parentheses=self.preferences.filler_parentheses, client='')
             elif key == "srt":
                 self.doc.export_srt(path, dialog.speakers.isChecked(), filler_parentheses=self.preferences.filler_parentheses)
             elif key == "csv":
@@ -942,7 +1297,7 @@ class MainWindow(QMainWindow):
         self.status.setText('완료된 음성 범위의 화자를 새로 분석했습니다. 대화와 사용자 수정은 유지했습니다.')
         self._completed_job = '화자 분석 완료'
 
-    def start_transcription(self):
+    def start_transcription(self, *, engine_key=None):
         if self.light or not self.doc or self.worker:
             return
         if self.workspace.enabled and (self.workspace.pending or (self.workspace.audio is not None and self.workspace.path is None)):
@@ -961,8 +1316,10 @@ class MainWindow(QMainWindow):
             if self.workspace.path is None:
                 if not self.save_project():
                     return
+        requested_at = monotonic()
         from .startup import ensure_model
-        if not ensure_model(self, self.inference, self.preferences.engine, self.preferences.theme):
+        key = engine_key or self.preferences.engine
+        if not ensure_model(self, self.inference, key, self.preferences.theme):
             return
         if has_previous_work and self.workspace.path is not None:
             if not self.workspace.new_work():return
@@ -975,17 +1332,18 @@ class MainWindow(QMainWindow):
         self.set_doc()
         self._retranscription_edits=previous
         self._retranscription_map={}
-        self._next_transcription_config=dict(audio=str(audio),key=pref.engine,language=pref.language,num_speakers=count,
+        self._next_transcription_config=dict(audio=str(audio),key=key,language=pref.language,num_speakers=count,
             hotwords=pref.hotwords,expressions=False,resume=None,memory_policy=pref.memory_policy,speaker_policy=mode)
+        self._transcription_requested_at = requested_at
         self.workspace.mark(data=True)
         self.workspace.save_now()
-        self.launch(lambda w: engine.transcribe_session(audio, key=pref.engine, language=pref.language,
+        self.launch(lambda w: engine.transcribe_session(audio, key=key, language=pref.language,
             status=w.status.emit, progress=w.progress.emit, cancel=w.cancel,
             speaker_progress=w.speaker_progress.emit, execution=w.execution.emit,
             num_speakers=count, hotwords=pref.hotwords, expressions=False, memory_policy=pref.memory_policy, speaker_policy=mode,
             partial=getattr(w, "publish", lambda _: None)), self.transcribed)
 
-    def resume_transcription(self):
+    def resume_transcription(self, *, confirm_model_change=True):
         from .resume import can_continue
         if self.light or self.worker or not self.doc or not can_continue(self.doc.resume_data):return
         self.table.itemDelegate().commit_active()
@@ -994,7 +1352,7 @@ class MainWindow(QMainWindow):
         signature=self.doc.resume_data.get('signature',{})
         if not signature:return
         selected, saved = self.preferences.engine, signature['engine']
-        if selected != saved:
+        if confirm_model_change and selected != saved:
             from .job_panel import MODEL_NAMES
             message = (f"설정의 기본 모델은 {MODEL_NAMES.get(selected, selected)}입니다.\n"
                        f"이 작업은 {MODEL_NAMES.get(saved, saved)}로 시작했습니다.\n\n"
@@ -1003,6 +1361,7 @@ class MainWindow(QMainWindow):
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
                 return
+        requested_at = monotonic()
         from .startup import ensure_model
         if not ensure_model(self, self.inference, saved, self.preferences.theme):
             return
@@ -1015,6 +1374,7 @@ class MainWindow(QMainWindow):
             num_speakers=signature['speakers'],hotwords=signature['hotwords'],expressions=False,
             resume=deepcopy(self.doc),memory_policy=signature['memory_policy'],speaker_policy=signature.get('speaker_policy'))
         self._next_transcription_config=config
+        self._transcription_requested_at = requested_at
         self.doc.processing_state='transcribing';self.refresh_count()
         self.launch(lambda w:engine.transcribe_session(Path(config['audio']),**{k:v for k,v in config.items() if k!='audio'},
             status=w.status.emit,progress=w.progress.emit,cancel=w.cancel,partial=w.publish,
@@ -1035,6 +1395,8 @@ class MainWindow(QMainWindow):
 
     def transcribed(self, doc):
         self.apply_partial(doc)
+        from .progress import clock_text, completed_window_indices
+
         message = '전사 완료 · 화자는 직접 지정할 수 있습니다.' if doc.detected_speakers is None else f'전사 완료 · 화자 {doc.detected_speakers}명'
         if doc.speaker_mode == 'hint':
             message = f'전사 완료 · 예상 {doc.requested_speakers}명 · 결과 {doc.detected_speakers}명'
@@ -1051,8 +1413,37 @@ class MainWindow(QMainWindow):
                        else "MOSS가 유효한 대사를 생성하지 못했습니다. 원음을 확인하고 다시 전사해 주세요.")
         elif not doc.segments:
             message = "음성 구간을 찾지 못했습니다."
+        gap_count = len(doc.resume_data.get('moss_unresolved_gaps', ()))
+        if gap_count:
+            message += f' · 대사 누락 {gap_count}구간 확인 필요'
+        report = doc.resume_data.get('parallel_speaker_report')
+        if report:
+            message += f" · 화자 확인 {report['review_rows']}줄"
+            if report['speaker_count_review']:
+                message += ' · 화자 수 확인 필요'
+        elapsed = None
+        if self.job_panel.kind == 'convert' and self.job_panel.started:
+            started = getattr(self, '_transcription_requested_at', self.job_panel.started)
+            elapsed = clock_text(monotonic() - started)
+            saved = (getattr(self, '_next_transcription_config', None) or {}).get('resume')
+            windows = self.doc.resume_data.get('windows') or ()
+            if saved is not None and len(windows) > 1:
+                from .progress import completed_ranges
+
+                previous = completed_ranges(saved)
+                done = sum(not any(low <= windows[i][0] and windows[i][1] <= high for low, high in previous)
+                           for i in completed_window_indices(self.doc.resume_data))
+                elapsed = f'이번 실행 {done}/{len(windows)}구간 · {elapsed}'
+            else:
+                elapsed = f'소요시간 {elapsed}'
+            self.doc.resume_data['last_run_elapsed'] = elapsed
+            message += f' · {elapsed}'
         self.status.setText(message)
         self._completed_job = '전사 완료' if doc.segments else '전사 완료 · 음성 구간 없음'
+        if gap_count:
+            self._completed_job += f' · 대사 누락 {gap_count}구간 확인 필요'
+        if elapsed:
+            self._completed_job += f' · {elapsed}'
 
     def show_execution(self, phase, model, device):
         from .job_panel import DEVICE_NAMES, MODEL_NAMES
@@ -1162,6 +1553,7 @@ class MainWindow(QMainWindow):
         self.workspace.mark(data=True)
         self.workspace.save_now(checkpoint=True)
         self.workspace.update_controls()
+        self.__dict__.pop('_transcription_requested_at', None)
         if self._completed_job:
             self.job_completed.emit(self._completed_job)
             self._completed_job = None
@@ -1201,6 +1593,11 @@ class MainWindow(QMainWindow):
     def play_segment(self, row):
         if self.doc and 0 <= row < len(self.doc.segments):
             s = self.doc.segments[row]
+            if s.start == s.end:
+                self.segment_end = None
+                self.player.pause()
+                self.player.setPosition(round(s.start * 1000))
+                return
             self.segment_end = round(s.end * 1000)
             self._playing_row = row
             self.table.viewport().update()
@@ -1260,6 +1657,9 @@ class MainWindow(QMainWindow):
 
 
 def main(*, light=False):
+    if len(sys.argv) == 5 and sys.argv[1] == '--row-editor-smoke':
+        from .row_editor_check import run
+        sys.exit(run(*(Path(arg) for arg in sys.argv[2:])))
     if not light and len(sys.argv) == 5 and sys.argv[1] == '--resident-smoke':
         from .resident_check import run
         sys.exit(run(*(Path(arg) for arg in sys.argv[2:])))
@@ -1291,6 +1691,7 @@ def main(*, light=False):
     preferences = Preferences.load()
     inference = None
     if sys.platform in ('win32', 'darwin') and not light:
+        from .moss_presets import MOSS_ONLY, MOSS_ONLY_MLX
         from .resident import ResidentService
         from .startup import StartupDialog
 
@@ -1300,7 +1701,7 @@ def main(*, light=False):
         prepared = splash.exec()
         if prepared == 2:
             splash.worker.wait()
-            preferences.engine = 'moss'
+            preferences.engine = MOSS_ONLY if preferences.engine == MOSS_ONLY_MLX else 'moss'
             splash = StartupDialog(inference, preferences.engine, theme=preferences.theme)
             prepared = splash.exec()
         if prepared != QDialog.DialogCode.Accepted:

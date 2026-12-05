@@ -87,6 +87,231 @@ def test_tab_stays_in_row_and_in_editable_columns(window):
     assert (w.table.currentRow(),w.table.currentColumn())==(1,4) and played[-1]==1
 
 
+def test_speaker_numbers_commit_with_enter_and_advance(window):
+    app, w, played = window
+    w.table.setCurrentCell(0, 2)
+    w.table.setFocus()
+    press(app, w, Qt.Key.Key_2)
+    assert editor(w).currentData() == 'B' and w.doc.segments[0].speaker == 'A'
+    press(app, w, Qt.Key.Key_Return)
+    assert w.doc.segments[0].speaker == 'B' and w.doc.segments[0].speaker_edited
+    assert (w.table.currentRow(), w.table.currentColumn()) == (1, 2) and played == [1]
+    press(app, w, Qt.Key.Key_1)
+    press(app, w, Qt.Key.Key_Return)
+    assert w.doc.segments[1].speaker == 'A' and w.table.currentRow() == 2
+    press(app, w, Qt.Key.Key_1)
+    press(app, w, Qt.Key.Key_0, Qt.KeyboardModifier.KeypadModifier)
+    assert editor(w).currentData() == 'J'
+    press(app, w, Qt.Key.Key_Return)
+    assert w.doc.segments[2].speaker == 'J'
+
+
+def test_row_menu_add_merge_and_delete_are_undoable(window, monkeypatch):
+    from PySide6.QtWidgets import QTableWidgetSelectionRange
+
+    app, w, _ = window
+    original = deepcopy(w.doc.segments)
+    monkeypatch.setattr(w, 'choose_row_times', lambda bounds, **options: bounds)
+
+    def trigger(row, choice):
+        menu = w.transcript_row_menu(row)
+        next(action for action in menu.actions() if action.text() == choice).trigger()
+        menu.deleteLater()
+        pump(app)
+
+    trigger(0, '아래에 행 추가')
+    inserted = w.doc.segments[1]
+    assert (inserted.start, inserted.end, inserted.text) == (0, 4, '')
+    assert w.replay_correction(False) and w.doc.segments == original
+    trigger(0, '아래 행과 병합')
+    merged = w.doc.segments[0]
+    assert (merged.id, merged.start, merged.end, merged.speaker) == (original[0].id, 0, 4, 'A')
+    assert merged.text == '첫 발화 둘째 발화' and merged.text_edited
+    trigger(0, '이 행 삭제')
+    assert [row.id for row in w.doc.segments] == [original[-1].id]
+    assert w.replay_correction(False) and w.doc.segments[0] == merged
+    assert w.replay_correction(False) and w.doc.segments == original
+    assert w.replay_correction(True) and len(w.doc.segments) == 2
+    assert w.replay_correction(False)
+    trigger(0, '위에 행 추가')
+    assert w.doc.segments[0].id != original[0].id and w.doc.segments[0].text == ''
+    assert w.replay_correction(False)
+    w.table.setRangeSelected(QTableWidgetSelectionRange(0, 0, 2, 4), True)
+    trigger(1, '선택한 행 병합')
+    assert len(w.doc.segments) == 1 and w.doc.segments[0].text == '첫 발화 둘째 발화 셋째 발화'
+
+
+def test_enter_row_shortcuts_and_undo(window):
+    app, w, played = window
+    ids = [row.id for row in w.doc.segments]
+    w.doc.segments[1].review_warnings['speaker'] = '임시 배정'
+    w.begin_correction(ids[0], 3, play=True)
+    press(app, w, Qt.Key.Key_Return)
+    assert played == [0, 1]
+    press(app, w, Qt.Key.Key_Up, Qt.KeyboardModifier.AltModifier)
+    assert len(w.doc.segments) == 2 and w.table.currentColumn() == 3
+    assert w.doc.segments[0].text == '첫 발화 둘째 발화'
+    press(app, w, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert [row.id for row in w.doc.segments] == ids
+    assert w.doc.segments[1].review_warnings['speaker'] == '임시 배정'
+    w.begin_correction(ids[1], 3)
+    press(app, w, Qt.Key.Key_Delete, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+    assert len(w.doc.segments) == 2 and editor(w).segment_id == ids[2] and played[-1] == 1
+    press(app, w, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert [row.id for row in w.doc.segments] == ids
+    w.begin_correction(ids[0], 3)
+    QApplication.sendEvent(editor(w), QInputMethodEvent('한', []))
+    press(app, w, Qt.Key.Key_Down, Qt.KeyboardModifier.AltModifier)
+    assert len(w.doc.segments) == 3 and editor(w).composing
+    QApplication.sendEvent(editor(w), QInputMethodEvent('', []))
+    press(app, w, Qt.Key.Key_Down, Qt.KeyboardModifier.AltModifier)
+    assert len(w.doc.segments) == 2 and w.doc.segments[0].id == ids[0]
+    press(app, w, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert [r.id for r in w.doc.segments] == ids
+
+
+def test_editing_menu_has_native_and_row_actions_without_committing(window):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtGui import QContextMenuEvent
+    from PySide6.QtWidgets import QMenu
+
+    app, w, _ = window
+    w.begin_correction(w.doc.segments[1].id, 3)
+    current = editor(w)
+    current.setText('선택한 글자')
+    current.setSelection(0, 3)
+    decorate = current.row_menu_callback
+    opened = []
+
+    def inspect_menu(menu):
+        decorate(menu)
+        opened.append(any(action.text() == '이 행 삭제' for action in menu.actions()))
+        QTimer.singleShot(10, menu, menu.close)
+
+    current.row_menu_callback = inspect_menu
+    point = current.viewport().rect().center()
+    event = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, point, current.viewport().mapToGlobal(point))
+    QApplication.sendEvent(current.viewport(), event)
+    assert opened == [True] and current.selectedText() == '선택한'
+    assert editor(w) is current and w.doc.segments[1].text == '둘째 발화'
+    current.row_menu_callback = decorate
+    menu = current.createStandardContextMenu()
+    current.row_menu_callback(menu)
+    entries = {a.text(): a for a in menu.actions()}
+    assert len(menu.actions()) > 4 and any(isinstance(a.menu(), QMenu) for a in menu.actions())
+    assert not entries['위 행과 병합'].icon().isNull()
+    assert entries['위 행과 병합'].shortcut().toString() == 'Alt+Up'
+    assert current.selectedText() == '선택한' and w.doc.segments[1].text == '둘째 발화'
+    entries['위 행과 병합'].trigger()
+    pump(app)
+    assert w.doc.segments[0].text == '첫 발화 선택한 글자'
+
+
+def test_time_dialog_shortcuts_from_the_editor_and_table(window, monkeypatch):
+    app, w, _ = window
+    ids = [row.id for row in w.doc.segments]
+    calls = []
+
+    def choose(bounds, *, split):
+        calls.append((bounds, split))
+        return (3.,) if split else (2.5, 3.5)
+
+    monkeypatch.setattr(w, 'choose_row_times', choose)
+    alt_shift = Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.ShiftModifier
+    ctrl_shift = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
+    for key, row in ((Qt.Key.Key_Up, 1), (Qt.Key.Key_Down, 2)):
+        w.begin_correction(ids[1], 3)
+        press(app, w, key, alt_shift)
+        assert len(w.doc.segments) == 4 and w.doc.segments[row].text == ''
+        assert w.replay_correction(False) and [seg.id for seg in w.doc.segments] == ids
+    w.table.itemDelegate().commit_active()
+    w.table.setCurrentCell(1, 3)
+    press(app, w, Qt.Key.Key_Enter, ctrl_shift | Qt.KeyboardModifier.KeypadModifier)
+    assert [(s.start, s.end) for s in w.doc.segments[1:3]] == [(2., 3.), (3., 4.)]
+    assert calls == [((0, 4), False), ((2, 6), False), ((2, 4), True)]
+    assert w.replay_correction(False) and [seg.id for seg in w.doc.segments] == ids
+
+
+def test_row_colors_follow_speaker_changes_in_both_themes(window):
+    from yoho.theme import transcript_background
+
+    app, w, _ = window
+    first, second, third = w.doc.segments
+    third.speaker = '미지정'
+    for theme in ('light', 'dark'):
+        w.preferences.theme = theme
+        w.refresh_table()
+        colors = [transcript_background(row, w.preferences) for row in (first, second, third)]
+        assert len({color.name() for color in colors}) == 3
+        image = w.table.viewport().grab().toImage()
+        scale = image.devicePixelRatio()
+        for index, expected in enumerate(colors):
+            rect = w.table.visualItemRect(w.table.item(index, 1))
+            assert image.pixelColor(round((rect.right() - 5) * scale), round(rect.center().y() * scale)) == expected
+        w.assign_speaker(1, 'A')
+        assert transcript_background(second, w.preferences) == colors[0]
+        w.assign_speaker(1, 'B', allow_new=True)
+
+
+def test_time_dialog_keyboard_and_split_preserve_text(window, monkeypatch):
+    from yoho.row_time_dialog import RowTimeDialog
+    from yoho.revisions import edit
+
+    app, w, _ = window
+    dialog = RowTimeDialog(w, None, (0, 4))
+    dialog.show()
+    pump(app)
+    QTest.keyClick(dialog.timeline, Qt.Key.Key_Right)
+    QTest.keyClick(dialog.timeline, Qt.Key.Key_Right, Qt.KeyboardModifier.ControlModifier)
+    QTest.keyClick(dialog.timeline, Qt.Key.Key_Right, Qt.KeyboardModifier.ShiftModifier)
+    assert dialog.timeline.handles == [1110, 4000]
+    QTest.keyClick(dialog.timeline, Qt.Key.Key_Return)
+    assert dialog.active == 1 and dialog.timeline.hasFocus()
+    QTest.keyClick(dialog.timeline, Qt.Key.Key_Left)
+    assert dialog.timeline.handles == [1110, 3900]
+    QTest.keyClick(dialog.timeline, Qt.Key.Key_Return)
+    assert dialog.result_times == (1.11, 3.9)
+    segment = w.doc.segments[1]
+    edit(segment, 'text', '앞🙂 뒤')
+    w.begin_correction(segment.id, 3)
+    editor(w).setCursorPosition(3)
+    monkeypatch.setattr(w, 'choose_row_times', lambda bounds, **opts: (3.,) if opts['split'] else None)
+    assert w.perform_row_action('split', 1)
+    assert [(s.start, s.end, s.text) for s in w.doc.segments[1:3]] == [(2, 3., '앞🙂'), (3., 4, '뒤')]
+    assert w.doc.segments[1].versions['text']['ai'] == '둘째 발화'
+    assert w.replay_correction(False) and w.doc.segments[1].text == '앞🙂 뒤'
+
+
+def test_range_handles_never_move_each_other_and_stamps_are_bounded(window):
+    from yoho.row_time_dialog import RowTimeDialog
+
+    app,w,_ = window
+    dialog = RowTimeDialog(w, None, (1., 5.))
+    dialog.show()
+    pump(app)
+    timeline = dialog.timeline
+    y = timeline.track_y
+    drag = Qt.MouseButton.LeftButton
+    def point(ms): return QPoint(round(timeline.x_at(ms)), y)
+    QTest.mousePress(timeline, drag, pos=point(5000))
+    QTest.mouseMove(timeline, point(3600))
+    QTest.mouseRelease(timeline, drag, pos=point(3600))
+    ending = timeline.handles[1]
+    assert abs(ending - 3600) < 20 and timeline.handles[0] == 1000
+    QTest.mousePress(timeline, drag, pos=point(1000))
+    QTest.mouseMove(timeline, point(4500))
+    QTest.mouseRelease(timeline, drag, pos=point(4500))
+    assert timeline.handles == [ending - 1, ending]
+    dialog.numbers[0].setValue(1.5)
+    assert timeline.handles == [1500, ending]
+    for stamp in (1900, 2400, 2600):
+        timeline.add_stamp(stamp)
+    assert timeline.stamps == [2400, 2600]
+    timeline.set_playhead(2000)
+    assert timeline.playhead == 2000 and timeline.stamps == [2400, 2600]
+    dialog.reject()
+
+
 def test_inline_speaker_edit_survives_stream_and_project(window,tmp_path):
     app,w,played=window
     before=deepcopy(w.doc)

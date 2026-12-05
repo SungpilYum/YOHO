@@ -127,6 +127,12 @@ def verify(image):
                     assert data['forced_app_exit'] and data['recovered_transcript_visible']
                     assert data['saved_speakers_visible'] and data['resume_button_visible']
                 print(filename, json.dumps(data, ensure_ascii=False), flush=True)
+            chrome = reports / 'editor-window.json'
+            run([executable, '--row-editor-smoke', sample.resolve(), Path(folder) / 'editor-window-work', chrome],
+                env=env, timeout=120)
+            editor_window = json.loads(chrome.read_text(encoding='utf-8'))
+            assert editor_window['ok'] and editor_window['frameless_maximize_restore']
+            assert editor_window['live_speaker_controls_right']
             env.update(YOHO_DEVICE='auto', YOHO_RESIDENT_ENGINE='moss-mlx',
                        YOHO_RESIDENT_EXPECT_DEVICE='mlx', YOHO_RESIDENT_CHECK_SWITCH='1')
             report = reports / 'resident-mlx.json'
@@ -150,7 +156,7 @@ def verify(image):
                 env={**env, 'YOHO_RELEASE_SMOKE_ENGINE': 'moss-mlx', 'YOHO_SPEAKER_PROVIDER': 'coreml',
                      'YOHO_VALIDATION_OFFLINE': '1'})
             resume = json.loads(report.read_text(encoding='utf-8'))
-            if not resume.get('ok') or not resume.get('user_edit_preserved') or not resume.get('resumed_with_remaining_rings'):
+            if not resume.get('ok') or not resume.get('user_edit_preserved') or not resume.get('resumed_with_numeric_progress'):
                 raise RuntimeError('Frozen Apple GPU MOSS resume failed: ' + str(resume))
             assert resume['live_completed_rows'] and resume['open_editor_preserved'] and resume['fixed_speakers_limited']
             assert resume['speaker_audit_recovered'] and resume['speaker_audit_samples'] > 0
@@ -190,6 +196,7 @@ def verify(image):
                 'ok': True, 'architecture': platform.machine(), 'macos': platform.mac_ver()[0],
                 'bundled_models_verified': model_files, 'read_only_image_launch': True,
                 'ad_hoc_signature_valid': True, 'physical_m2_tested': False,
+                'borderless_editor_window': True, 'live_speaker_controls_right': True,
                 'frozen_mps': 'passed' if mps_available else 'unavailable_on_runner',
                 'frozen_mlx': 'passed', 'model_switch_prepared': True,
                 'frozen_mlx_resume': 'passed', 'faster_whisper_transcript_only': True,

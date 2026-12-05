@@ -1,4 +1,6 @@
 """Warm paper palette and non-editing transcript decorations."""
+from zlib import crc32
+
 from PySide6.QtCore import Qt, QRect, QSize
 from PySide6.QtGui import QColor, QPalette, QBrush, QFontMetrics, QPen, QPainter, QPainterPath, QIcon
 from PySide6.QtWidgets import QApplication, QStyledItemDelegate, QStyleOptionViewItem, QStyle, QToolTip
@@ -27,7 +29,42 @@ def revision_color(segment,col,preferences=None):
 
 SPEAKER_ID_ROLE = Qt.ItemDataRole.UserRole + 1
 SPEAKER_NAME_ROLE = Qt.ItemDataRole.UserRole + 2
-SPEAKERS = [('E4F0E9','35684E'),('E8EEF7','42628D'),('EFE9F5','77598D'),('F6EBE3','996646')]
+
+SPEAKER_STYLES = (
+    (('#FFF2BF', '#C58500'), ('#4A4010', '#FFD35A')),
+    (('#DCEBFF', '#325EDD'), ('#253A70', '#90B2FF')),
+    (('#FFE3E8', '#D34D65'), ('#652530', '#FF8799')),
+    (('#E5F5D1', '#5E8C19'), ('#30451B', '#B7DF6B')),
+    (('#F0E6FF', '#8C59CE'), ('#482B64', '#CB9FFF')),
+    (('#D9F6F1', '#008F83'), ('#134649', '#54E1D0')),
+)
+UNKNOWN_STYLE = (('#ECEEF2', '#87909E'), ('#303541', '#9BA4B5'))
+
+
+def speaker_style(speaker, preferences):
+    mode = dark(preferences)
+    if speaker in ('', '미지정', '화자 확인 필요') or speaker.startswith('확인 ·'):
+        return UNKNOWN_STYLE[mode]
+    if speaker.isascii() and speaker.isalpha() and speaker.isupper():
+        index = 0
+        for letter in speaker:
+            index = index * 26 + ord(letter) - 64
+    else:
+        index = crc32(speaker.encode('utf-8')) + 1
+    return SPEAKER_STYLES[(index - 1) % len(SPEAKER_STYLES)][mode]
+
+
+def transcript_background(segment, preferences, *, playing=False, neutral=None):
+    if segment.revision_unmatched:
+        return QColor(theme_color(preferences, 'unmatched'))
+    if preferences.speaker_colors:
+        base = QColor(speaker_style(segment.speaker, preferences)[0])
+    else:
+        return QColor(theme_color(preferences, 'playing') if playing else neutral or theme_color(preferences, 'base'))
+    if playing:
+        highlight = QColor(theme_color(preferences, 'playing'))
+        base = QColor(*(round(a * .6 + b * .4) for a, b in zip(base.getRgb()[:3], highlight.getRgb()[:3])))
+    return base
 
 
 def apply_theme(preferences=None):
@@ -132,14 +169,15 @@ STYLESHEET = """
     QFrame#dropZone QLabel {background:transparent;border:0;}
     QWidget#playbackBar {background:#FFFFFF;border:1px solid #E0E3D9;border-radius:10px;}
     QWidget#playbackBar QLabel {background:transparent;border:0;color:#657468;font-size:12px;}
-    QComboBox,QSpinBox,QLineEdit,QPlainTextEdit {background:#FFFFFF;color:#2D3832;border:1px solid #D6DCD1;padding:7px;border-radius:6px;selection-background-color:#DDEEE6;selection-color:#244E40;}
-    QComboBox:focus,QSpinBox:focus,QLineEdit:focus,QPlainTextEdit:focus {border-color:#247C73;}
+    QComboBox,QSpinBox,QDoubleSpinBox,QLineEdit,QPlainTextEdit {background:#FFFFFF;color:#2D3832;border:1px solid #D6DCD1;padding:7px;border-radius:6px;selection-background-color:#DDEEE6;selection-color:#244E40;}
+    QComboBox:focus,QSpinBox:focus,QDoubleSpinBox:focus,QLineEdit:focus,QPlainTextEdit:focus {border-color:#247C73;}
     QComboBox::drop-down {subcontrol-origin:padding;subcontrol-position:top right;width:24px;border:0;background:transparent;}
     QComboBox::down-arrow {image:url(:/yoho/down.png);width:8px;height:5px;}
-    QSpinBox::up-button {subcontrol-origin:border;subcontrol-position:top right;width:20px;height:17px;border:0;background:transparent;}
-    QSpinBox::down-button {subcontrol-origin:border;subcontrol-position:bottom right;width:20px;height:17px;border:0;background:transparent;}
-    QSpinBox::up-arrow {image:url(:/yoho/up.png);width:8px;height:5px;}
-    QSpinBox::down-arrow {image:url(:/yoho/down.png);width:8px;height:5px;}
+    QSpinBox::up-button,QDoubleSpinBox::up-button {subcontrol-origin:border;subcontrol-position:top right;width:20px;height:17px;border:0;background:transparent;}
+    QSpinBox::down-button,QDoubleSpinBox::down-button {subcontrol-origin:border;subcontrol-position:bottom right;width:20px;height:17px;border:0;background:transparent;}
+    QSpinBox::up-arrow,QDoubleSpinBox::up-arrow {image:url(:/yoho/up.png);width:8px;height:5px;}
+    QSpinBox::down-arrow,QDoubleSpinBox::down-arrow {image:url(:/yoho/down.png);width:8px;height:5px;}
+    QAbstractSpinBox QLineEdit {border:0;padding:0;background:transparent;}
     QComboBox QAbstractItemView {background:#FFFFFF;color:#2D3832;border:1px solid #D6DCD1;selection-background-color:#E7F1E9;selection-color:#244E40;}
     QCheckBox {spacing:8px;padding:5px 0;}
     QTableWidget {background:#FFFFFF;border:1px solid #DEE2D7;border-radius:8px;outline:0;}
@@ -164,6 +202,12 @@ STYLESHEET = """
 
 
 class TranscriptDelegate(CorrectionDelegate):
+    def paint_speaker_rail(self, painter, rect, column, segment):
+        preferences = self.window.preferences
+        if column == 0 and preferences.speaker_colors:
+            _, rail = speaker_style(segment.speaker, preferences)
+            painter.fillRect(QRect(rect.x(), rect.y(), 5, rect.height()), QColor(rail))
+
     def __init__(self, window):
         super().__init__(window)
 
@@ -233,13 +277,14 @@ class TranscriptDelegate(CorrectionDelegate):
         self.initStyleOption(opt,index)
         selected=bool(opt.state & QStyle.StateFlag.State_Selected)
         opt.state &= ~(QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_HasFocus)
-        background=QColor(theme_color(self.window.preferences,'playing' if index.row()==self.window._playing_row else 'base'))
-        if self.window.doc.segments[index.row()].revision_unmatched:background=QColor(theme_color(self.window.preferences,'unmatched'))
+        segment=self.window.doc.segments[index.row()]
+        background = self.row_background(segment, playing=index.row() == self.window._playing_row)
         opt.backgroundBrush=QBrush(background)
         rect=QRect(opt.rect)
         if self.window.table.columns.is_collapsed(index.column()):
-            painter.fillRect(rect,QColor(theme_color(self.window.preferences,'collapsed')));return
-        segment=self.window.doc.segments[index.row()]
+            painter.fillRect(rect,QColor(theme_color(self.window.preferences,'collapsed')))
+            self.paint_speaker_rail(painter, rect, index.column(), segment)
+            return
         warning_space = 20 if self.warning(index) else 0
         has_user = visible_revision(segment, index.column()) is not None
         inset=36 if has_user else 0
@@ -253,13 +298,11 @@ class TranscriptDelegate(CorrectionDelegate):
             icon=QIcon(opt.icon)
             opt.icon=QIcon()
             self.window.table.style().drawControl(QStyle.ControlElement.CE_ItemViewItem,opt,painter,self.window.table)
-            color_index=(sum((ord(c)-64) for c in speaker if 'A'<=c<='Z')-1)%len(SPEAKERS)
-            bg,fg=SPEAKERS[color_index] if speaker!='미지정' else ('EEF0EA','7A8478')
             width=max(30,opt.fontMetrics.horizontalAdvance(speaker)+18)
             badge=QRect(rect.left()+10+inset,rect.center().y()-13,width,27)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(theme_color(self.window.preferences,'badge') if dark(self.window.preferences) else '#'+bg))
+            painter.setBrush(QColor(theme_color(self.window.preferences,'badge')))
             painter.drawRoundedRect(badge,7,7)
             painter.setFont(opt.font)
             painter.setPen(revision_color(segment,index.column(),self.window.preferences))
@@ -277,6 +320,7 @@ class TranscriptDelegate(CorrectionDelegate):
             self.window.table.style().drawControl(QStyle.ControlElement.CE_ItemViewItem,opt,painter,self.window.table)
         if warning_space:
             self.paint_warning(painter, rect)
+        self.paint_speaker_rail(painter, rect, index.column(), segment)
         painter.setPen(QPen(QColor(theme_color(self.window.preferences,'line')),1))
         painter.drawLine(rect.bottomLeft(),rect.bottomRight())
         if selected:

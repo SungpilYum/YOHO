@@ -106,6 +106,7 @@ jobs:
         shell: bash
         run: |
           cp build/verification/macos/distribution.json dist/releases-macos/VALIDATION-MACOS.json
+          cp build/verification/macos/editor-window.json dist/releases-macos/EDITOR-WINDOW.json
           cp build/verification/macos/moss-mlx-en.json dist/releases-macos/MOSS-MLX-EN.json
           cp build/verification/macos/moss-mlx-ko.json dist/releases-macos/MOSS-MLX-KO.json
           cp build/verification/macos/resume-mlx.json dist/releases-macos/MOSS-MLX-RESUME.json

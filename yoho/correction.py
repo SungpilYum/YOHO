@@ -6,6 +6,34 @@ from PySide6.QtWidgets import (QTableWidget, QStyledItemDelegate, QAbstractItemD
     QPlainTextEdit, QComboBox, QApplication, QAbstractItemView, QHeaderView, QVBoxLayout, QWidget)
 
 EDIT_COLUMNS = (2, 3, 4)
+ALT_SHIFT = Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.ShiftModifier
+CTRL_SHIFT = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
+ROW_SHORTCUTS = {
+    'insert_above': ('Alt+Shift+Up', ALT_SHIFT, Qt.Key.Key_Up),
+    'insert_below': ('Alt+Shift+Down', ALT_SHIFT, Qt.Key.Key_Down),
+    'split': ('Ctrl+Shift+Return', CTRL_SHIFT, Qt.Key.Key_Return),
+    'merge_above': ('Alt+Up', Qt.KeyboardModifier.AltModifier, Qt.Key.Key_Up),
+    'merge_below': ('Alt+Down', Qt.KeyboardModifier.AltModifier, Qt.Key.Key_Down),
+    'merge_selected': ('Ctrl+Shift+M', CTRL_SHIFT, Qt.Key.Key_M),
+    'delete': ('Ctrl+Shift+Delete', CTRL_SHIFT, Qt.Key.Key_Delete),
+}
+
+
+def row_shortcut(event):
+    pressed, flags = event.key(), event.modifiers()
+    if pressed == Qt.Key.Key_Enter:
+        pressed = Qt.Key.Key_Return
+        flags &= ~Qt.KeyboardModifier.KeypadModifier
+    for action, (_, modifiers, key) in ROW_SHORTCUTS.items():
+        if flags == modifiers and pressed == key:
+            return action
+
+
+def correction_replay(event):
+    if event.modifiers() == Qt.KeyboardModifier.ControlModifier:
+        if event.key() in (Qt.Key.Key_Z, Qt.Key.Key_Y):
+            return event.key() == Qt.Key.Key_Y
+    return None
 
 
 def navigation(event):
@@ -17,6 +45,13 @@ def navigation(event):
     if event.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
         return (0, -1 if backwards or event.key() == Qt.Key.Key_Backtab else 1)
     return None
+
+
+def speaker_digit(event):
+    if event.modifiers() not in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier):
+        return None
+    if Qt.Key.Key_0 <= event.key() <= Qt.Key.Key_9:
+        return str(event.key() - Qt.Key.Key_0)
 
 
 class CorrectionTextEdit(QPlainTextEdit):
@@ -61,6 +96,22 @@ class CorrectionTextEdit(QPlainTextEdit):
         super().inputMethodEvent(event)
         callback=getattr(self,'draft_callback',None)
         if callback is not None:callback()
+
+    def contextMenuEvent(self, event):
+        callback = getattr(self, 'row_menu_callback', None)
+        if callback is None:
+            super().contextMenuEvent(event)
+            return
+        menu = self.createStandardContextMenu(event.pos())
+        callback(menu)
+        self.row_menu_open = True
+        try:
+            menu.exec(event.globalPos())
+        finally:
+            self.row_menu_open = False
+            if isValid(menu):
+                menu.deleteLater()
+        event.accept()
 
 
 class CorrectionHeader(QHeaderView):
@@ -169,6 +220,23 @@ class CorrectionTable(QTableWidget):
             super().wheelEvent(event)
 
     def keyPressEvent(self, event):
+        if action := row_shortcut(event):
+            if not event.isAutoRepeat():
+                self.window.perform_row_action(action, self.currentRow())
+            event.accept()
+            return
+        redo = correction_replay(event)
+        if redo is not None and self.window.replay_correction(redo):
+            event.accept()
+            return
+        if self.currentColumn() == 2 and self.rowCount() and (digit := speaker_digit(event)) is not None:
+            delegate = self.itemDelegate()
+            segment = self.window.doc.segments[self.currentRow()]
+            self.window.begin_correction(segment.id, 2)
+            if isinstance(delegate.active_editor, QComboBox):
+                delegate.select_speaker_number(delegate.active_editor, digit)
+                event.accept()
+                return
         direction = navigation(event)
         if direction and self.rowCount():
             self.move_correction(*direction)
@@ -202,6 +270,8 @@ class CorrectionDelegate(QStyledItemDelegate):
             return None
         if index.column() == 2:
             editor = QComboBox(parent)
+            editor.speaker_digits = ''
+            editor.setToolTip('숫자키 1=A, 2=B, 3=C… · Enter로 확정')
             for speaker in self.window.correction_speakers():
                 name = self.window.doc.speaker_names.get(speaker)
                 editor.addItem(f"{speaker} · {name}" if name else speaker, speaker)
@@ -232,12 +302,23 @@ class CorrectionDelegate(QStyledItemDelegate):
         if isinstance(editor,CorrectionTextEdit):
             editor.layout_callback=lambda:self.resize_text_editor(editor)
             editor.draft_callback=lambda:self.window.workspace.editor_changed(editor)
+            editor.row_menu_callback = lambda menu: self.window.add_text_row_actions(menu, editor.segment_id)
             editor.textChanged.connect(lambda:self.text_changed(editor))
             editor.cursorPositionChanged.connect(lambda *_:self.window.workspace.editor_changed(editor))
             editor.selectionChanged.connect(lambda:self.window.workspace.editor_changed(editor))
         else:
             editor.currentIndexChanged.connect(lambda _:self.window.workspace.editor_changed(editor))
         return editor
+
+    def row_surface(self):
+        from .theme import theme_color
+
+        return theme_color(self.window.preferences, 'base')
+
+    def row_background(self, segment, *, playing=False):
+        from .theme import transcript_background
+
+        return transcript_background(segment, self.window.preferences, playing=playing, neutral=self.row_surface())
 
     def style_text_editor(self, editor, col):
         row=self.window.correction_row(getattr(editor,'segment_id',None))
@@ -246,8 +327,8 @@ class CorrectionDelegate(QStyledItemDelegate):
             from .theme import revision_color
             color=revision_color(self.window.doc.segments[row],col,self.window.preferences).name()
             if hasattr(editor,'initial_value') and editor.text()!=editor.initial_value:color=getattr(self.window.preferences,self.window.preferences.theme+'_user')
-        from .theme import theme_color
-        background=theme_color(self.window.preferences,'base')
+        background = (self.row_background(self.window.doc.segments[row], playing=row == self.window._playing_row).name()
+                      if row is not None else self.row_surface())
         padding = self.window.transcript_row_padding()
         editor.setStyleSheet(f'font-size:{self.window.transcript_font_size(col)}px;color:{color};padding:{padding}px 11px;border:1px solid #247C73;border-radius:3px;background:{background};')
 
@@ -314,8 +395,12 @@ class CorrectionDelegate(QStyledItemDelegate):
         start=editor.selectionStart() if isinstance(editor,CorrectionTextEdit) else -1
         length=len(editor.selectedText().encode('utf-16-le'))//2 if isinstance(editor,CorrectionTextEdit) else 0
         if value != editor.initial_value:
+            before = None if getattr(editor, 'finishing', False) else self.window.correction_state(editor.segment_id, editor.column)
             self.window.commit_correction(editor.segment_id, editor.column, value)
             editor.initial_value = value
+            if before is not None:
+                self.window.record_correction(editor.segment_id, editor.column, before, (0, 0),
+                                              self.window.table.rowViewportPosition(index.row()))
         if cursor is not None and isValid(editor):
             editor.setCursorPosition(cursor)
             if start>=0 and length>0:
@@ -340,6 +425,24 @@ class CorrectionDelegate(QStyledItemDelegate):
             editor.finishing = True
             self.closeEditor.emit(editor, QAbstractItemDelegate.EndEditHint.NoHint)
 
+    def select_speaker_number(self, editor, digit):
+        from .diarization import speaker_label
+
+        digits = editor.speaker_digits + digit
+        if int(digits) > 50:
+            digits = digit
+        number = int(digits)
+        if not number:
+            return
+        editor.speaker_digits = digits
+        speaker = speaker_label(number - 1)
+        index = editor.findData(speaker)
+        if index < 0:
+            editor.addItem(speaker, speaker)
+            index = editor.count() - 1
+        editor.setCurrentIndex(index)
+        editor.view().setCurrentIndex(editor.model().index(index, 0))
+
     def eventFilter(self, watched, event):
         editor = getattr(watched, 'correction_owner', watched)
         active = self.active_editor
@@ -352,9 +455,35 @@ class CorrectionDelegate(QStyledItemDelegate):
             return False
         if getattr(editor, 'finishing', False):
             return False
+        if event.type() == QEvent.Type.FocusOut and getattr(editor, 'row_menu_open', False):
+            return False
         if event.type() == QEvent.Type.Wheel and self.window.table.zoom_wheel(event):
             return True
         if event.type() in (QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride):
+            if action := row_shortcut(event):
+                event.accept()
+                if (event.type() == QEvent.Type.KeyPress and not event.isAutoRepeat()
+                        and not getattr(editor, 'composing', False)):
+                    self.window.perform_row_action(action, self.window.correction_row(editor.segment_id))
+                return True
+            if isinstance(editor, QComboBox):
+                digit = speaker_digit(event)
+                if digit is not None:
+                    event.accept()
+                    if event.type() == QEvent.Type.KeyPress:
+                        self.select_speaker_number(editor, digit)
+                    return True
+                if event.type() == QEvent.Type.KeyPress:
+                    editor.speaker_digits = ''
+            redo = correction_replay(event)
+            native = isinstance(editor, CorrectionTextEdit) and redo is not None and (
+                editor.document().isRedoAvailable() if redo else editor.document().isUndoAvailable())
+            if redo is not None and not native and not getattr(editor, 'composing', False):
+                if self.window.can_replay_correction(redo):
+                    event.accept()
+                    if event.type() == QEvent.Type.KeyPress:
+                        self.window.replay_correction(redo)
+                    return True
             if isinstance(editor,CorrectionTextEdit) and event.key() in (Qt.Key.Key_Return,Qt.Key.Key_Enter) and event.modifiers()==Qt.KeyboardModifier.ControlModifier:
                 event.accept()
                 if event.type()==QEvent.Type.KeyPress:
@@ -383,9 +512,11 @@ class CorrectionDelegate(QStyledItemDelegate):
                         editor.setCurrentIndex(current.row())
                     editor.hidePopup()
                 segment_id, col = editor.segment_id, editor.column
+                before = self.window.correction_state(segment_id, col)
                 self.commitData.emit(editor)
                 if direction == (1, 0):
                     self.window.acknowledge_review(segment_id)
+                self.window.record_correction(segment_id, col, before, direction, anchor_y)
                 self.closeEditor.emit(editor, QAbstractItemDelegate.EndEditHint.NoHint)
                 QTimer.singleShot(0, self.window, lambda: self.window.advance_correction(segment_id, col, *direction, anchor_y=anchor_y))
                 return True

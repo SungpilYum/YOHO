@@ -75,9 +75,9 @@ def test_export_options_and_settings_live_in_dialogs():
     assert not d.merge_consecutive.isHidden() and not d.number_speakers.isHidden()
     d.format.setCurrentIndex(d.format.findData('project'))
     assert not d.timestamps.isEnabled() and not d.speakers.isEnabled()
-    from yoho.moss_mlx import offered
+    from yoho.preferences import default_engine
     settings=SettingsDialog(Preferences())
-    assert settings.engine.currentData() == ('moss-mlx' if offered() else 'moss')
+    assert settings.engine.currentData() == default_engine()
     assert settings.value() == Preferences()
     d.close();settings.close()
 
@@ -100,6 +100,6 @@ def test_preferences_corrupt_file_falls_back_and_roundtrips(tmp_path,monkeypatch
     monkeypatch.setattr(Preferences,"path",staticmethod(lambda:p))
     p.write_text("{bad")
     assert Preferences.load() == Preferences()
-    pref=Preferences("turbo","en","domain term",.75)
+    pref=Preferences("turbo","en","domain term",.75, developer_mode=True)
     pref.save()
     assert Preferences.load() == pref

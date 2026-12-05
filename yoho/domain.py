@@ -181,7 +181,7 @@ class Transcript:
         atomic_write(path, "\n".join(lines), encoding="utf-8-sig")
 
     def export_counseling(self, path: Path, include_timestamps=False, merge_consecutive=True,
-                          number_speakers=True, filler_parentheses=False):
+                          number_speakers=True, filler_parentheses=False, *, client=None, session=None):
         """Render turns without changing the editable, timed source segments."""
         groups = []
         for segment in self.segments:
@@ -190,6 +190,9 @@ class Transcript:
             else:
                 groups.append([segment])
         counts, lines = {}, []
+        if client is not None or session is not None:
+            session_text = f'{session}회기' if session else '미지정'
+            lines.append(f'내담자: {client or "미지정"}\n회기: {session_text}')
         for group in groups:
             speaker = group[0].speaker
             counts[speaker] = counts.get(speaker, 0) + 1

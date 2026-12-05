@@ -75,13 +75,15 @@ def exercise(audio, report):
     assert w.table.isVisible() and w.resume_strip.resume.isEnabled() and w.worker is None
     saved_rows = w.table.rowCount()
     total = len(w.doc.resume_data['windows'])
-    remaining = tuple(range(len(before), total))
     assert 0 < len(before) < total
     w.resume_strip.resume.click()
     assert w.worker is not None and w.table.isVisible() and w.table.rowCount() == saved_rows
-    assert w.resume_strip.heading.text() == '이어서 전사 중'
-    assert w.resume_strip.rings.row.numbers == remaining
-    assert w.resume_strip.detail.text() == f'전체 {len(before)}/{total} 구간 완료'
+    assert w.resume_strip.heading.text() == '녹음 준비 중'
+    assert w.resume_strip.details_panel.isHidden()
+    w.resume_strip.details_toggle.click()
+    assert w.resume_strip.details_panel.windows.text() == (
+        f'전체 {total}구간 중 {len(before)}구간 완료 · {len(before) + 1}번 구간 처리 중')
+    w.resume_strip.details_toggle.click()
     w.begin_correction(edited_id, 3, play=False)
     active_editor = w.table.itemDelegate().active_editor
     active_editor.setText('전사 중 작성하고 있는 임시 문장')
@@ -126,7 +128,7 @@ def exercise(audio, report):
         'sequential_rows':seen,'no_duplicate_ids':True,'explicit_revision_single_click':True,
         'ai_base_edit_replaces_user':True,'speaker_phases':phases,
         'recovered_transcript_visible':True,'saved_speakers_visible':True,
-        'resumed_with_remaining_rings':True,'shown_window_numbers':[index+1 for index in remaining],
+        'resumed_with_numeric_progress':True,
         'live_completed_rows':True,'open_editor_preserved':True,'fixed_speakers_limited':True,
         'speaker_audit_recovered':True,'speaker_audit_samples':audit['samples']}
     assert shell.close()

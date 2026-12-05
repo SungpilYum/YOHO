@@ -1,17 +1,48 @@
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QFormLayout, QComboBox, QLabel,
-    QPlainTextEdit, QDialogButtonBox, QLineEdit, QCheckBox, QPushButton, QScrollArea, QWidget, QColorDialog)
-from PySide6.QtGui import QColor
+    QPlainTextEdit, QDialogButtonBox, QLineEdit, QCheckBox, QPushButton, QScrollArea, QWidget, QColorDialog, QAbstractButton)
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QPainter, QPen
 from .preferences import Preferences
+from .moss_presets import MOSS_FULL_SPEAKERS, MOSS_ONLY, MOSS_ONLY_MLX
+from .whisper_backend import PARALLEL_PRESET, WHISPER_PRESETS, parallel_preset_available
+from .workbench_theme import PALETTES
+
+
+class DeveloperModeSwitch(QAbstractButton):
+    def __init__(self, enabled, theme):
+        super().__init__()
+        self.colors = PALETTES[theme]
+        self.setCheckable(True)
+        self.setChecked(enabled)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedSize(44, 25)
+        self.setAccessibleName('개발자 모드')
+        self.setToolTip('개발자용 분석 방식과 화자 점검 상세 결과 표시')
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        checked = self.isChecked()
+        colors = self.colors
+        painter.setPen(QPen(QColor(colors['focus' if self.hasFocus() else 'line'])))
+        painter.setBrush(QColor(colors['accent' if checked else 'track']))
+        painter.drawRoundedRect(QRectF(1, 2, 42, 21), 10.5, 10.5)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor('#FFFFFF'))
+        painter.drawEllipse(QRectF(23 if checked else 5, 5, 15, 15))
+        painter.end()
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, preferences, parent=None, *, light=False):
+    def __init__(self, preferences, parent=None, *, light=False, task_model_choices=False):
         super().__init__(parent)
         self.setWindowTitle("설정")
         self.transcript_font_px = preferences.transcript_font_px
         self.layout_density = preferences.layout_density
         self.expression_preference = preferences.expressions
-        self.resize(520, 440)
+        self.speaker_colors = preferences.speaker_colors
+        self.resize(560, 440)
         layout = QVBoxLayout(self)
         outer=layout
         scroll=QScrollArea();scroll.setWidgetResizable(True)
@@ -21,30 +52,43 @@ class SettingsDialog(QDialog):
         form = QFormLayout()
         self.engine = QComboBox()
         from .moss_mlx import offered
-        if offered():
-            self.engine.addItem('통합 · MOSS Apple GPU (MLX)', 'moss-mlx')
-            self.engine.addItem('통합 · MOSS 호환 모드', 'moss')
-        else:
-            self.engine.addItem('통합 · MOSS (음성·화자 함께 분석)', 'moss')
-        self.engine.addItem('faster-whisper · 전사만', 'turbo')
-        self.engine.setCurrentIndex(self.engine.findData(preferences.engine))
+        mlx = offered()
+        solo = MOSS_ONLY_MLX if mlx and preferences.engine != MOSS_ONLY else MOSS_ONLY
+        self.engine.addItem('MOSS 단독 · 최대 1분 겹침', solo)
+        if parallel_preset_available():
+            self.engine.addItem('Whisper Turbo + ER 병렬', PARALLEL_PRESET)
+        self.engine.setCurrentIndex(max(0, self.engine.findData(preferences.general_engine or preferences.engine)))
+        self.developer_mode = DeveloperModeSwitch(preferences.developer_mode, preferences.theme)
+        self.developer_engine = QComboBox()
+        self.developer_engine.addItem('일반 분석 방식 사용')
+        if mlx:
+            self.developer_engine.addItem('통합 · MOSS Apple GPU (MLX)', 'moss-mlx')
+        self.developer_engine.addItem('통합 · MOSS 호환 모드' if mlx else '통합 · MOSS (음성·화자 함께 분석)', 'moss')
+        self.developer_engine.addItem('MOSS + 전체 화자 분석 (pyannote·ERes2Net)', MOSS_FULL_SPEAKERS)
+        self.developer_engine.addItem('faster-whisper · 전사만', 'turbo')
+        if preferences.developer_mode:
+            self.developer_engine.setCurrentIndex(max(0, self.developer_engine.findData(preferences.engine)))
         if not light:
-            form.addRow("분석 방식", self.engine)
+            if not task_model_choices:
+                form.addRow("일반 분석 방식", self.engine)
+            form.addRow('개발자 모드', self.developer_mode)
+            form.addRow('개발자용 분석 방식', self.developer_engine)
+            self.developer_mode.toggled.connect(lambda checked: form.setRowVisible(self.developer_engine, checked))
+            form.setRowVisible(self.developer_engine, preferences.developer_mode)
         self.memory_policy = QComboBox()
         self.memory_policy.addItem('안정 우선', 'stable')
         self.memory_policy.addItem('메모리 최대 활용', 'maximum')
         self.memory_policy.setCurrentIndex(self.memory_policy.findData(preferences.memory_policy))
-        self.engine.currentIndexChanged.connect(lambda: self.memory_policy.setEnabled(self.engine.currentData() != 'turbo'))
-        self.memory_policy.setEnabled(preferences.engine != 'turbo')
+        self.engine.currentIndexChanged.connect(self.update_memory_policy)
+        self.developer_engine.currentIndexChanged.connect(self.update_memory_policy)
+        self.developer_mode.toggled.connect(self.update_memory_policy)
+        self.update_memory_policy()
         if not light:
             form.addRow('MOSS 메모리 사용', self.memory_policy)
         self.limit_speakers = QCheckBox('입력한 화자 수를 상한으로 적용')
         self.limit_speakers.setChecked(preferences.limit_speakers)
-        self.developer_mode = QCheckBox('전사 도구에 화자 점검 상세 결과 표시')
-        self.developer_mode.setChecked(preferences.developer_mode)
         if not light:
             form.addRow('최대 인원 제한', self.limit_speakers)
-            form.addRow('개발자 모드', self.developer_mode)
         self.language = QComboBox()
         for label, code in [("한국어", "ko"), ("영어", "en"), ("자동", "")]:
             self.language.addItem(label, code)
@@ -74,9 +118,6 @@ class SettingsDialog(QDialog):
         if not light:
             layout.addWidget(QLabel("고유명사·전문 용어 (선택)"))
             layout.addWidget(self.hotwords)
-            note = QLabel('MOSS는 대사와 화자를 함께 구분합니다. faster-whisper는 대사와 시간만 기록합니다.')
-            note.setWordWrap(True)
-            layout.addWidget(note)
         self.open_project_btn = QPushButton("저장한 작업 열기…")
         self.open_project_btn.clicked.connect(lambda: self.done(2))
         layout.addWidget(self.open_project_btn)
@@ -87,7 +128,7 @@ class SettingsDialog(QDialog):
 
     def refresh_colors(self):
         for name,button in self.color_buttons.items():
-            background='#20262e' if name.startswith('dark') else '#ffffff'
+            background=PALETTES[name.split('_', 1)[0]]['surface']
             button.setText('글자색 선택 · '+self.colors[name])
             button.setStyleSheet(f'background:{background};color:{self.colors[name]};')
 
@@ -99,13 +140,25 @@ class SettingsDialog(QDialog):
         defaults=Preferences()
         self.colors={name:getattr(defaults,name) for name in self.colors};self.refresh_colors()
 
+    def selected_engine(self):
+        if self.developer_mode.isChecked() and (engine := self.developer_engine.currentData()):
+            return engine
+        return self.engine.currentData()
+
+    def update_memory_policy(self):
+        self.engine.setEnabled(not (self.developer_mode.isChecked() and self.developer_engine.currentIndex() > 0))
+        self.memory_policy.setEnabled(self.selected_engine() not in WHISPER_PRESETS)
+
     def value(self):
-        return Preferences(engine=self.engine.currentData(), memory_policy=self.memory_policy.currentData(), language=self.language.currentData(),
+        engine = self.selected_engine()
+        general = self.engine.currentData()
+        return Preferences(engine=engine, memory_policy=self.memory_policy.currentData(), language=self.language.currentData(),
             hotwords=self.hotwords.toPlainText().strip()[:2000], playback_rate=self.rate.currentData(),
             expressions=self.expression_preference, filler_parentheses=self.filler_parentheses.isChecked(),
             transcript_font_px=self.transcript_font_px, layout_density=self.layout_density,
-            theme=self.theme.currentData(), limit_speakers=self.limit_speakers.isChecked(),
-            developer_mode=self.developer_mode.isChecked(), **self.colors)
+            theme=self.theme.currentData(), speaker_colors=self.speaker_colors, limit_speakers=self.limit_speakers.isChecked(),
+            developer_mode=self.developer_mode.isChecked(),
+            general_engine=PARALLEL_PRESET if engine != general and general == PARALLEL_PRESET else None, **self.colors)
 
 
 class SpeakerNamesDialog(QDialog):

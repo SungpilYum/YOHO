@@ -7,6 +7,8 @@ import sys
 import json
 from time import perf_counter
 from .domain import Segment, Transcript
+from .moss_presets import MOSS_PRESETS
+from .whisper_backend import PARALLEL_PRESET, WHISPER_PRESETS, WPE_PRESET
 
 os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
 os.environ["HF_HUB_OFFLINE"] = "1"
@@ -98,25 +100,26 @@ def transcribe(audio: Path, key="turbo", language="ko", status=lambda _: None,
     validate_count(num_speakers)
     cancel = cancel or Event()
     check_cancel(cancel)
-    if key in ('moss', 'moss-mlx'):
+    if key in MOSS_PRESETS:
         from .moss import transcribe as transcribe_moss
         return transcribe_moss(audio, language, num_speakers, hotwords, status, progress, cancel,
                                partial=partial, resume=resume, speaker_progress=speaker_progress,
                                execution=execution, profile=profile, key=key,
                                memory_policy=memory_policy, window_limit=window_limit, speaker_policy=speaker_policy,
                                embedding=embedding)
-    if not ready(key):
+    if key not in WHISPER_PRESETS or not ready('turbo'):
         raise ValueError("동봉 모델 파일이 없거나 손상되었습니다. YOHO 설치 프로그램으로 다시 설치하세요.")
     if not audio.is_file():
         raise FileNotFoundError(audio)
     from .whisper_backend import WhisperAcceleratorError, preferred_device, segments
+    speaker_progress = speaker_progress or (lambda *_: None)
     status("녹음을 읽는 중…")
     from .runtime import load_audio
     started = perf_counter()
     samples = load_audio(audio)
     profile('audio_decode', perf_counter() - started)
     check_cancel(cancel)
-    spec = MODELS[key]
+    spec = MODELS['turbo']
     device = whisper_device or preferred_device()
     status(f"{spec.label} 불러오는 중…")
     started = perf_counter()
@@ -134,8 +137,18 @@ def transcribe(audio: Path, key="turbo", language="ko", status=lambda _: None,
         language=language or (resume.language if resume else 'auto'),
         speaker_mode='manual', detected_speakers=None, processing_state="transcribing")
     from .resume import signature,prepare
-    result=prepare(result,signature(audio,key,language,None,hotwords,memory_policy='stable'),resume)
+    integrated_speakers = key in (PARALLEL_PRESET, WPE_PRESET)
+    result = prepare(result, signature(audio, key, language, num_speakers if integrated_speakers else None, hotwords,
+        memory_policy='stable', speaker_policy=speaker_policy if integrated_speakers else None), resume)
     result.resume_data['duration']=len(samples)/16000
+    if key == WPE_PRESET:
+        from .wpe import transcribe_wpe
+        return transcribe_wpe(result, rows, samples, offset, num_speakers, speaker_policy,
+                              status, progress, partial, cancel, execution, profile, speaker_progress)
+    if key == PARALLEL_PRESET:
+        from .whisper_speakers import transcribe_with_speakers
+        return transcribe_with_speakers(result, rows, samples, offset, num_speakers, speaker_policy, embedding,
+                                       status, progress, partial, cancel, execution, profile)
     partial(result)
     status("음성을 텍스트로 변환 중…")
     started = perf_counter()

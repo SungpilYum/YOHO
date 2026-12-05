@@ -128,9 +128,10 @@ class SpeakerService:
 
 
 class SpeakerSession:
-    def __init__(self, cancel, report=None):
+    def __init__(self, cancel, report=None, *, provider=None):
         self.cancel = cancel
         self.report = report
+        self.provider = provider
         self.task = None
 
     def __enter__(self):
@@ -140,7 +141,7 @@ class SpeakerSession:
         global _service
         from .engine import model_root
         root = str(model_root())
-        provider = speaker_provider()
+        provider = self.provider or speaker_provider()
         with _lock:
             if _service is not None and (_service.root != root or _service.provider != provider):
                 _close()

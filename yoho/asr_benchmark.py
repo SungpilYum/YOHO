@@ -13,7 +13,9 @@ import time
 import re
 
 from . import __version__
+from .whisper_backend import PARALLEL_PRESET, WHISPER_PRESETS
 from .domain import atomic_write
+from .moss_presets import MOSS_MLX_PRESETS, MOSS_PRESETS, MOSS_TORCH_PRESETS
 
 
 def hardware_name(backend, torch):
@@ -34,13 +36,14 @@ def run(argv):
     parser.add_argument('audio', type=Path)
     parser.add_argument('report', type=Path)
     parser.add_argument('--device', choices=['cpu', 'mps', 'mlx', 'cuda'], required=True)
-    parser.add_argument('--model', choices=['moss', 'moss-mlx', 'turbo'], default='moss')
+    parser.add_argument('--model', choices=[*MOSS_PRESETS, *WHISPER_PRESETS], default='moss')
     comparison = parser.add_mutually_exclusive_group()
     comparison.add_argument('--compare-cpu', action='store_true')
     comparison.add_argument('--compare-mps', action='store_true')
     parser.add_argument('--reference', type=Path)
     parser.add_argument('--runs', type=int, choices=[1, 2], default=2)
     parser.add_argument('--speaker-provider', choices=['cpu', 'cuda', 'coreml'], default='cpu')
+    parser.add_argument('--speaker-policy', choices=['fixed', 'hint'])
     parser.add_argument('--language', choices=['en', 'ko'], default='en')
     args = parser.parse_args(argv)
     os.environ['HF_HUB_OFFLINE'] = '1'
@@ -131,11 +134,11 @@ def measure(args, device, key=None):
     from .runtime import device_spec
     from .whisper_backend import preferred_device
 
-    if key == 'moss-mlx':
+    if key in MOSS_MLX_PRESETS:
         from .moss_mlx import MODEL_REVISION as revision
         import mlx.core as mx
         actual, dtype = ('mlx' if mx.metal.is_available() else 'unavailable'), 'int8 decoder / bf16 audio'
-    elif key == 'moss':
+    elif key in MOSS_TORCH_PRESETS:
         actual, dtype = device_spec()
         revision = moss_revision
     else:
@@ -153,6 +156,7 @@ def measure(args, device, key=None):
     for name in ('cold', 'warm')[:args.runs]:
         first_row = None
         stages = defaultdict(float)
+        calls = defaultdict(int)
         backends = {}
         started = time.perf_counter()
 
@@ -163,13 +167,15 @@ def measure(args, device, key=None):
 
         def profile(name, elapsed):
             stages[name] += elapsed
+            calls[name] += 1
 
         def execution(phase, model, device):
             backends[phase] = {'model': model, 'device': device}
 
         doc = transcribe_session(args.audio, key=key, language=args.language, num_speakers=2,
                                  expressions=False, partial=partial, profile=profile, execution=execution,
-                                 whisper_device=actual if key == 'turbo' else None)
+                                 whisper_device=actual if key in WHISPER_PRESETS else None,
+                                 speaker_policy=args.speaker_policy or ('hint' if key == PARALLEL_PRESET else None))
         elapsed = time.perf_counter() - started
         duration = doc.resume_data.get('duration', 0)
         if first_row is None or not duration or not doc.resume_data.get('complete'):
@@ -179,6 +185,13 @@ def measure(args, device, key=None):
         data['runs'].append({'run': name, 'first_rows_s': round(first_row, 3), 'total_s': round(elapsed, 3),
                      'audio_s': duration, 'audio_seconds_per_second': round(duration / elapsed, 3),
                      'rows': len(doc.segments), 'detected_speakers': doc.detected_speakers,
+                     'speaker_policy': doc.resume_data.get('signature', {}).get('speaker_policy', 'fixed'),
+                     'window_count': len(doc.resume_data.get('windows', ())),
+                     'window_revision': doc.resume_data.get('window_revision', 0),
+                     'decode_calls': calls['asr_decode'], 'last_timestamp_s': max(row.end for row in doc.segments),
+                     'unspecified_rows': sum(row.speaker == '미지정' for row in doc.segments),
+                     'wpe_provisional_count': doc.resume_data.get('wpe_provisional_count'),
+                     'parallel_speaker_report': doc.resume_data.get('parallel_speaker_report'),
                      'used_window_recovery': '구간 복구' in doc.model,
                      'backends': backends, 'stages_s': {key: round(value, 4) for key, value in stages.items()}})
     return data, doc

@@ -82,6 +82,29 @@ def test_memory_retry_is_disk_first_and_changes_batch_then_cpu(tmp_path,monkeypa
     assert 'result' in kinds and 'error' not in kinds
 
 
+def test_moss_speaker_log_contains_raw_and_linked_ids_without_dialogue(tmp_path, monkeypatch):
+    import json
+    from yoho import engine
+    from yoho.preferences import Preferences
+    from yoho.transcription_process import transcribe_job
+
+    monkeypatch.setattr(Preferences, 'path', staticmethod(lambda: tmp_path / 'preferences.json'))
+    row = Segment(0, 2, '사용자 대화는 기록하지 않음', 'A')
+    trace = {'start_s': 0, 'end_s': 2, 'raw': 'S02', 'linked': 'A'}
+    boundary_check = {'groups': ['확인 · 12.0/A'], 'aliases': {'확인 · 12.0/A': 'A'}, 'outcome': 'linked'}
+    doc = Transcript('개인 녹음.wav', [row], resume_data={'complete': True, 'duration': 2,
+        'moss_window_log': [{'window_s': [0, 2], 'retries': []}], 'moss_speaker_trace': {row.id: trace},
+        'moss_boundary_checks': [boundary_check]})
+    monkeypatch.setattr(engine, 'transcribe_session', lambda *args, **kwargs: doc)
+    config = {'audio': '개인 녹음.wav', 'key': 'moss-only', 'language': 'ko', 'num_speakers': 2,
+              'hotwords': '', 'expressions': False, 'memory_policy': 'stable'}
+    transcribe_job(config, Queue(), Event(), tmp_path / 'progress.json')
+    contents = (tmp_path / 'logs' / 'last-moss-speakers.json').read_text(encoding='utf-8')
+    record = json.loads(contents)
+    assert record['rows'][row.id] == trace and record['boundary_checks'] == [boundary_check]
+    assert row.text not in contents and doc.audio_path not in contents
+
+
 def test_mps_operation_failure_retries_on_cpu_from_saved_window(tmp_path, monkeypatch):
     from yoho import engine, runtime
 

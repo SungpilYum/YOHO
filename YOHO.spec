@@ -40,10 +40,12 @@ import hashlib
 from yoho.diarization import model_path as speaker_model_path
 speaker_dir = speaker_model_path()
 speaker_manifest = json.loads((speaker_dir / 'manifest.json').read_text(encoding='utf-8'))
-with (speaker_dir / 'embedding.onnx').open('rb') as stream:
-    if hashlib.file_digest(stream, 'sha256').hexdigest() != speaker_manifest['files']['embedding.onnx']['sha256']:
-        raise RuntimeError('ERes2Net model checksum mismatch')
-for name in ('embedding.onnx', 'manifest.json', 'EMBEDDING-LICENSE.txt', 'SOURCES.txt'):
+for name in ('segmentation.onnx', 'embedding.onnx'):
+    with (speaker_dir / name).open('rb') as stream:
+        if hashlib.file_digest(stream, 'sha256').hexdigest() != speaker_manifest['files'][name]['sha256']:
+            raise RuntimeError(f'Speaker model checksum mismatch: {name}')
+for name in ('segmentation.onnx', 'embedding.onnx', 'manifest.json', 'SEGMENTATION-LICENSE.txt',
+             'SEGMENTATION-README.md', 'EMBEDDING-LICENSE.txt', 'SOURCES.txt'):
     datas.append((str(speaker_dir / name), 'models/diarization'))
 for name in MODEL_FILES:
     with (model_dir / name).open("rb") as stream:

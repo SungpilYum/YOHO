@@ -17,7 +17,9 @@ def length(ranges):return sum(b-a for a,b in union(ranges))
 
 def completed_window_indices(data):
     total = len(data.get('windows') or ())
-    return {index for index in data.get('completed', ()) if type(index) is int and 0 <= index < total}
+    failed = set(data.get('empty_windows') or ())
+    return {index for index in data.get('completed', ())
+            if type(index) is int and 0 <= index < total and index not in failed}
 
 
 def completed_ranges(doc):
@@ -34,13 +36,13 @@ def amounts(doc,total_hint=0):
     windows=data.get('windows')
     if windows:
         silent=set(data.get('silent_windows',[]))
-        done=set(data.get('completed',[]))
+        done=completed_window_indices(data)
         work=length(w for i,w in enumerate(windows) if i not in silent)
         worked=length(w for i,w in enumerate(windows) if i in done and i not in silent)
         covered=length(w for i,w in enumerate(windows) if i in done or i in silent)
     else:
         work=total;worked=length(completed_ranges(doc));covered=worked
-    if data.get('complete'):covered=total;worked=work
+    if data.get('complete') and not data.get('empty_windows'):covered=total;worked=work
     return total,min(total,covered),work,min(work,worked)
 
 

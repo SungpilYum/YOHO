@@ -5,6 +5,15 @@ from pathlib import Path
 import platform
 import sys
 
+PARALLEL_PRESET = 'turbo-er'
+WPE_PRESET = 'turbo-pyannote-er'
+WHISPER_PRESETS = ('turbo', PARALLEL_PRESET, WPE_PRESET)
+
+
+def parallel_preset_available():
+    folder = cuda_libraries()
+    return bool(sys.platform == 'win32' and folder and (folder / 'torch_cuda.dll').is_file())
+
 
 class WhisperAcceleratorError(RuntimeError):
     def __init__(self, message, device):

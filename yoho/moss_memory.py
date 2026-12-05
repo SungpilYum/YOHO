@@ -9,6 +9,7 @@ TIMESTAMP_TOKENS_PER_SECOND = 1.0
 OUTPUT_TOKENS_PER_SECOND = 12
 PROMPT_ALLOWANCE = 1024
 OVERLAP_SECONDS = 24
+MOSS_ONLY_OVERLAP_SECONDS = 60
 MIN_WINDOW_SECONDS = 15
 MIB = 1024**2
 
@@ -61,7 +62,7 @@ def estimate_window(free, cache_bytes, policy, device='mlx'):
     return math.floor(2 * budget / (linear + math.sqrt(linear**2 + 4 * quadratic * budget)))
 
 
-def plan_windows(duration, maximum):
+def plan_windows(duration, maximum, *, solo=False):
     context_limit = (CONTEXT_TOKENS - 2 * PROMPT_ALLOWANCE) / (
         AUDIO_TOKENS_PER_SECOND + TIMESTAMP_TOKENS_PER_SECOND + OUTPUT_TOKENS_PER_SECOND)
     maximum = min(maximum, 90 * 60, context_limit)
@@ -69,13 +70,14 @@ def plan_windows(duration, maximum):
         raise MemoryError('전사에 필요한 여유 메모리가 부족합니다. 다른 앱을 닫은 뒤 다시 시도하세요.')
     if duration <= maximum:
         return [[0.0, duration]]
-    owned = maximum - overlap_length(maximum)
+    overlap = min(MOSS_ONLY_OVERLAP_SECONDS, maximum / 2) if solo else overlap_length(maximum)
+    owned = maximum - overlap
     count = math.ceil(duration / owned)
     return [[duration * i / count, duration * (i + 1) / count] for i in range(count)]
 
 
-def overlap_length(length):
-    return min(OVERLAP_SECONDS, length / 4)
+def overlap_length(length, *, solo=False):
+    return min(MOSS_ONLY_OVERLAP_SECONDS, length) if solo else min(OVERLAP_SECONDS, length / 4)
 
 
 def out_of_memory(error):

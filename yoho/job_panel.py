@@ -1,14 +1,22 @@
 """Independent transcript and speaker progress, with elapsed time."""
 import time
-from PySide6.QtCore import QObject, QTimer
+from PySide6.QtCore import QObject, QTimer, Signal
 from .progress import amounts, clock_text
+from .moss_presets import MOSS_FULL_SPEAKERS, MOSS_ONLY, MOSS_ONLY_MLX
+from .whisper_backend import PARALLEL_PRESET, WPE_PRESET
 
-MODEL_NAMES = {'moss': 'MOSS', 'moss-mlx': 'MOSS · Apple GPU', 'turbo': 'Whisper large-v3-turbo'}
+MODEL_NAMES = {'moss': 'MOSS', 'moss-mlx': 'MOSS · Apple GPU', 'turbo': 'Whisper large-v3-turbo',
+               MOSS_ONLY: 'MOSS 단독', MOSS_ONLY_MLX: 'MOSS 단독',
+               MOSS_FULL_SPEAKERS: 'MOSS + 전체 화자 분석', 'full-speakers': 'pyannote·ERes2Net',
+               PARALLEL_PRESET: 'Whisper Turbo + ER 병렬', WPE_PRESET: 'WPE · Whisper Turbo',
+               'wpe-speakers': 'pyannote·ERes2Net'}
 DEVICE_NAMES = {'cpu': 'CPU', 'cuda': 'NVIDIA CUDA', 'mps': 'Apple Metal',
                 'mlx': 'Apple GPU (MLX)', 'coreml': 'Core ML'}
 
 
 class JobPanel(QObject):
+    speaker_changed = Signal()
+
     def __init__(self, window):
         super().__init__(window)
         self.window = window
@@ -41,6 +49,7 @@ class JobPanel(QObject):
         elif value >= 0:
             self.speaker_percent = value
         self.refresh()
+        self.speaker_changed.emit()
 
     def finish(self):
         self.timer.stop()

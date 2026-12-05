@@ -1,11 +1,15 @@
 """Inline names, selection commands, trash, and export for the preview library."""
+from dataclasses import asdict
 from functools import partial
 from pathlib import Path
 from sqlite3 import Error as SQLiteError
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog, QDialogButtonBox, QFileDialog, QLabel, QMenu, QMessageBox
+from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QFileDialog, QLabel,
+                               QListWidget, QListWidgetItem, QMenu, QMessageBox, QVBoxLayout)
 
+from .domain import Segment
+from .transcript_rows import RowEdit
 from .workbench_management import EXTENSIONS, ExportOptions, export_batch_file, export_stem
 from .workbench_navigation import InlineNameEdit, ROLE
 from yoho.resume import recover_progress
@@ -136,6 +140,45 @@ class LibraryActions:
             self.refresh_managed_items()
         return changed
 
+    def show_trash(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("휴지통")
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel("선택한 축어록을 복원할 수 있습니다. YOHO를 종료하면 휴지통을 비웁니다."))
+        files = QListWidget(dialog)
+        files.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        for path, meta in self.all_works(trashed=True):
+            item = QListWidgetItem(self.title_for(path, meta), files)
+            item.setData(Qt.ItemDataRole.UserRole, path.stem)
+        layout.addWidget(files)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        restore = buttons.addButton("선택 복원", QDialogButtonBox.ButtonRole.AcceptRole)
+        restore.setEnabled(False)
+        files.itemSelectionChanged.connect(lambda: restore.setEnabled(bool(files.selectedItems())))
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            try:
+                self.catalog.restore(item.data(Qt.ItemDataRole.UserRole) for item in files.selectedItems())
+            except OSError as error:
+                self.feedback(str(error))
+            else:
+                self.refresh_managed_items()
+
+    def record_work_edit(self, path, change):
+        if path is None:
+            return
+        rows = isinstance(change, RowEdit)
+        title = "축어록 행 편집" if rows else ("축어록 확인" if change[2][:3] == change[3][:3] else "축어록 셀 편집")
+        try:
+            self.catalog.append_history({"title": title, "work": path.stem,
+                                         "rows" if rows else "cell": asdict(change) if rows else change})
+        except OSError as error:
+            self.feedback(str(error))
+            return
+        self.update_history_buttons()
+
     def feedback(self, message):
         self.management_feedback.setText(message)
 
@@ -157,25 +200,72 @@ class LibraryActions:
             step = self.catalog.history_step(forward)
             button.setEnabled(bool(step))
             button.setToolTip(f"{step['title']} {title}" if step else title)
+        self.trash_view.setText(f"휴지통 보기 ({sum(bool(value) for value in self.catalog.data['trash'].values())})")
+
+    def replay_work_edit(self, step, forward):
+        target = next((path.resolve() for path in self.store.work_files() if path.stem == step["work"]), None)
+        if target is None:
+            self.catalog.discard_history_step(forward)
+            self.update_history_buttons()
+            self.feedback("작업 파일이 없어 해당 편집을 이력에서 제외했습니다.")
+            return False
+        if not self.open_saved(target, restore_view=False):
+            self.feedback("이력을 적용할 축어록을 열 수 없습니다.")
+            return False
+        pane = self.active
+        if "rows" in step and pane.worker is not None:
+            self.feedback("진행 중인 작업을 마친 뒤 편집을 되돌릴 수 있습니다.")
+            return False
+        if "rows" in step:
+            fields = step["rows"]
+            entry = RowEdit(**{**fields, **{name: tuple(Segment(**row) for row in fields[name])
+                                          for name in ("before", "after")}})
+        else:
+            entry = step["cell"]
+        if not pane.apply_correction(entry, forward):
+            if pane.worker is None:
+                self.catalog.discard_history_step(forward)
+                self.update_history_buttons()
+                self.feedback("축어록의 편집 위치가 바뀌어 해당 편집을 이력에서 제외했습니다.")
+            else:
+                self.feedback("해당 편집 위치를 찾지 못했습니다. 작업이 끝난 뒤 다시 시도하세요.")
+            return False
+        try:
+            if not pane.workspace.flush():
+                pane.apply_correction(entry, not forward)
+                return False
+            self.catalog.replay(forward)
+        except OSError:
+            pane.apply_correction(entry, not forward)
+            pane.workspace.flush()
+            raise
+        return True
 
     def replay_management(self, forward):
+        if self.active is not None and self.page == "editor":
+            self.active.table.itemDelegate().commit_active()
         step = self.catalog.history_step(forward)
         if not step:
-            return
+            return False
         self.cancel_client_name()
         marked = set()
-        for section, stem, before, after in step["changes"]:
+        for section, stem, before, after in step.get("changes", ()):
             if section == "trash" and (after if forward else before) == [True, True]:
                 marked.add(stem)
         if marked and not self.prepare_trash([path for path, _ in self.all_works() if path.stem in marked]):
-            return
+            return False
         try:
-            self.catalog.replay(forward)
+            if "work" in step:
+                if not self.replay_work_edit(step, forward):
+                    return False
+            else:
+                self.catalog.replay(forward)
         except OSError as error:
             self.feedback(str(error))
-            return
+            return False
         self.refresh_managed_items()
         self.feedback(f"{'다시 실행' if forward else '되돌리기'} · {step['title']}")
+        return True
 
     def export_library(self, paths):
         targets = self.selected_works((), paths)
@@ -221,13 +311,15 @@ class LibraryActions:
                 else:
                     doc, _, meta, _ = self.store.load(path)
                     doc = recover_progress(doc, path, AudioIdentity(meta["audio_sha256"], meta["audio_size"], 0, 0))
-                    write = partial(options.write, doc)
                 title = self.title_for(path, meta)
+                client = self.client_name(path)
+                session = self.catalog.session(path, meta)
                 if not is_work_file and options.kind != "project" and not doc.segments:
                     skipped.append(f"{title} · 내보낼 내용이 없습니다.")
                     continue
-                stem = export_stem(title, self.client_name(path), self.catalog.session(path, meta),
-                                   meta.get("created_ns") or meta["saved_ns"])
+                if not is_work_file:
+                    write = partial(options.write, doc, client=client or '', session=session)
+                stem = export_stem(title, client, session, meta.get("created_ns") or meta["saved_ns"])
                 exports.append((write, stem))
             except (OSError, SQLiteError, ValueError, TypeError, KeyError) as error:
                 skipped.append(f"{path.name} · {error}")

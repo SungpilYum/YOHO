@@ -49,6 +49,13 @@ def test_no_merge_independent_counts_to_199_and_duplicate_names(tmp_path):
     assert path.read_text(encoding='utf-8-sig').count('김:') == 2
 
 
+def test_counseling_header_contains_only_client_and_session(tmp_path):
+    doc = Transcript('audio.wav', [Segment(0, 1, '대화', 'A')])
+    path = tmp_path / '상담.txt'
+    doc.export_counseling(path, client='내담자 A', session=3)
+    assert path.read_text(encoding='utf-8-sig') == '내담자: 내담자 A\n회기: 3회기\n\nA1: 대화\n'
+
+
 def test_edited_text_and_filler_preference(tmp_path):
     doc = Transcript('a.wav', [Segment(0,1,'음','A'), Segment(1,2,'아','A',text_edited=True)])
     path=tmp_path/'out.txt'

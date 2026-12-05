@@ -1,4 +1,5 @@
 """Persistent client management, history and batch export for the local workspace."""
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from functools import cmp_to_key
@@ -54,7 +55,8 @@ class ClientCatalog:
     def clients(self):
         return self.data["clients"]
 
-    def save(self, data):
+    @contextmanager
+    def locked(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         lock = QLockFile(str(self.path) + ".lock")
         if not lock.tryLock(150):
@@ -67,11 +69,22 @@ class ClientCatalog:
             if current != self._serialized:
                 self.reload()
                 raise OSError("다른 YOHO 창에서 내담자 목록이 바뀌었습니다. 목록을 확인하고 다시 시도하세요.")
-            serialized = json.dumps(data, ensure_ascii=False, indent=2)
-            atomic_write(self.path, serialized)
-            self.data, self._serialized = data, serialized
+            yield
         finally:
             lock.unlock()
+
+    def write(self, data):
+        serialized = json.dumps(data, ensure_ascii=False, indent=2)
+        atomic_write(self.path, serialized)
+        self.data, self._serialized = data, serialized
+
+    def save(self, data):
+        with self.locked():
+            self.write(data)
+
+    def append_history(self, step, data=None):
+        history = (self.data["history"][:self.data["cursor"]] + [step])[-self.limit:]
+        self.save({**(self.data if data is None else data), "history": history, "cursor": len(history)})
 
     def commit(self, title, updates, *, remove=()):
         # A patch stores presence as well as value. None marks explicit unassignment.
@@ -87,8 +100,7 @@ class ClientCatalog:
                 changes.append([section, entry, [True, self.data[section][entry]], [False, None]])
         if not changes:
             return False
-        history = (self.data["history"][:self.data["cursor"]] + [{"title": title, "changes": changes}])[-self.limit:]
-        self.save({**self.apply_patch(changes, forward=True), "history": history, "cursor": len(history)})
+        self.append_history({"title": title, "changes": changes}, self.apply_patch(changes, forward=True))
         return True
 
     def apply_patch(self, changes, *, forward):
@@ -110,9 +122,17 @@ class ClientCatalog:
         step = self.history_step(forward)
         if not step:
             return False
-        self.save({**self.apply_patch(step["changes"], forward=forward),
+        self.save({**self.apply_patch(step.get("changes", ()), forward=forward),
                    "cursor": self.data["cursor"] + (1 if forward else -1)})
         return True
+
+    def discard_history_step(self, forward):
+        cursor = self.data["cursor"]
+        position = cursor if forward else cursor - 1
+        history = self.data["history"]
+        if 0 <= position < len(history):
+            self.save({**self.data, "history": history[:position] + history[position + 1:],
+                       "cursor": cursor - (position < cursor)})
 
     def validate_name(self, name, key=None):
         name = unicodedata.normalize("NFC", name.strip())
@@ -181,6 +201,41 @@ class ClientCatalog:
     def trashed(self, path):
         return bool(self.data["trash"].get(path.stem))
 
+    def restore(self, stems):
+        return self.commit("휴지통에서 축어록 복원", {}, remove=(("trash", stem) for stem in stems))
+
+    def purge(self, stems, remove_work):
+        """Keep failed items in the trash and forget history for files that were purged."""
+        with self.locked():
+            removed, failures = set(), []
+            for stem in stems:
+                if not self.data["trash"].get(stem):
+                    continue
+                try:
+                    remove_work(stem)
+                except OSError as error:
+                    failures.append(str(error))
+                else:
+                    removed.add(stem)
+            if not removed:
+                return failures
+            data = {**self.data}
+            for section in ("trash", "assignments", "sessions"):
+                data[section] = {key: value for key, value in data[section].items() if key not in removed}
+            history, cursor = [], 0
+            for index, step in enumerate(data["history"]):
+                if step.get("work") in removed:
+                    continue
+                if "changes" in step:
+                    changes = [change for change in step["changes"] if change[0] == "clients" or change[1] not in removed]
+                    if not changes:
+                        continue
+                    step = {**step, "changes": changes}
+                history.append(step)
+                cursor += index < data["cursor"]
+            self.write({**data, "history": history, "cursor": cursor})
+            return failures
+
     def named_clients(self):
         collator = QCollator(QLocale("ko_KR"))
         collator.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
@@ -188,12 +243,41 @@ class ClientCatalog:
 
 
 class LibraryStore(WorkspaceStore):
+    work_suffixes = (".yoho", ".yoho.progress.json", ".yoho-wal", ".yoho-shm", ".yoho-journal")
+
     def __init__(self, root, catalog):
         super().__init__(root)
         self.catalog = catalog
 
     def list(self, identity):
         return [item for item in super().list(identity) if not self.catalog.trashed(Path(item["path"]))]
+
+    def work_files(self):
+        root = self.root.resolve()
+        return (path for path in self.root.glob("*/*.yoho")
+                if not path.is_symlink() and path.parent.resolve() == root / path.parent.name)
+
+    def remove_trashed(self, stem):
+        if not re.fullmatch(r"[a-f0-9]{32}", stem):
+            raise OSError("휴지통 작업 식별 정보가 올바르지 않습니다.")
+        root = self.root.resolve()
+        for folder in root.glob("*"):
+            if not folder.is_dir() or folder.is_symlink() or folder.resolve() != folder:
+                continue
+            if not re.fullmatch(r"[a-f0-9]{64}", folder.name):
+                continue
+            paths = [folder / (stem + suffix) for suffix in self.work_suffixes]
+            if not any(path.exists() or path.is_symlink() for path in paths):
+                continue
+            lock = QLockFile(str(paths[0]) + ".lock")
+            lock.setStaleLockTime(0)
+            if not lock.tryLock(150):
+                raise OSError("다른 YOHO 창에서 휴지통의 축어록을 사용 중입니다.")
+            try:
+                for path in paths:
+                    path.unlink(missing_ok=True)
+            finally:
+                lock.unlock()
 
 
 EXTENSIONS = {"txt": ".txt", "counseling": ".txt", "srt": ".srt", "csv": ".csv", "project": ".yoho.json", "yoho": ".yoho"}
@@ -213,10 +297,11 @@ class ExportOptions:
         return cls(dialog.format.currentData(), dialog.timestamps.isChecked(), dialog.speakers.isChecked(),
                    dialog.merge_consecutive.isChecked(), dialog.number_speakers.isChecked(), fillers)
 
-    def write(self, document, path):
+    def write(self, document, path, *, client=None, session=None):
         if self.kind == "counseling":
             document.export_counseling(path, include_timestamps=self.timestamps, merge_consecutive=self.merge,
-                                       number_speakers=self.numbers, filler_parentheses=self.fillers)
+                                       number_speakers=self.numbers, filler_parentheses=self.fillers,
+                                       client=client, session=session)
         elif self.kind == "txt":
             document.export_txt(path, self.timestamps, self.speakers, include_metadata=False,
                                 filler_parentheses=self.fillers)

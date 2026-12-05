@@ -28,9 +28,70 @@ def test_default_preset_reaches_the_transcription_call(tmp_path,monkeypatch):
     monkeypatch.setattr(w,'launch',lambda action,handler:action(worker))
     w.start_transcription()
     assert received[0]['num_speakers']==2 and received[0]['speaker_policy']=='hint'
+    assert received[0]['key']==settings.value().engine
     assert received[0]['expressions'] is False and received[0]['language']=='ko'
     assert settings.value().memory_policy == 'stable'
     settings.close(); w.dirty=False; w.close()
+
+
+def test_developer_switch_reveals_separate_engines_and_restores_general_choice(tmp_path, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr('yoho.moss_mlx.offered', lambda: False)
+    monkeypatch.setattr('yoho.dialogs.parallel_preset_available', lambda: True)
+    monkeypatch.setattr('yoho.preferences.parallel_preset_available', lambda: True)
+    monkeypatch.setattr(Preferences, 'path', staticmethod(lambda: tmp_path / 'preferences.json'))
+    dialog = SettingsDialog(Preferences(engine='turbo-er'))
+    dialog.show()
+    app.processEvents()
+    try:
+        assert [dialog.engine.itemData(i) for i in range(dialog.engine.count())] == ['moss-only', 'turbo-er']
+        assert dialog.developer_engine.isHidden() and dialog.value().engine == 'turbo-er'
+        QTest.mouseClick(dialog.developer_mode, Qt.MouseButton.LeftButton)
+        assert dialog.developer_engine.isVisible() and dialog.value().developer_mode
+        assert [dialog.developer_engine.itemData(i) for i in range(dialog.developer_engine.count())] == [
+            None, 'moss', 'moss-full-speakers', 'turbo']
+        dialog.developer_engine.setCurrentIndex(dialog.developer_engine.findData('moss-full-speakers'))
+        assert dialog.value().engine == 'moss-full-speakers' and dialog.memory_policy.isEnabled()
+        assert not dialog.engine.isEnabled()
+        dialog.value().save()
+        reopened = SettingsDialog(Preferences.load())
+        assert reopened.value().engine == 'moss-full-speakers' and reopened.engine.currentData() == 'turbo-er'
+        reopened.developer_mode.setChecked(False)
+        assert reopened.value().engine == 'turbo-er'
+        reopened.close()
+        QTest.keyClick(dialog.developer_mode, Qt.Key.Key_Space)
+        assert dialog.developer_engine.isHidden() and dialog.engine.isEnabled()
+        assert dialog.value().engine == 'turbo-er' and not dialog.value().developer_mode
+        assert not dialog.memory_policy.isEnabled()
+    finally:
+        dialog.close()
+
+
+def test_saved_developer_presets_are_active_only_with_developer_mode(tmp_path, monkeypatch):
+    monkeypatch.setattr(Preferences, 'path', staticmethod(lambda: tmp_path / 'preferences.json'))
+    monkeypatch.setattr('yoho.moss_mlx.offered', lambda: False)
+    monkeypatch.setattr('yoho.preferences.parallel_preset_available', lambda: False)
+    for key in ('moss', 'moss-full-speakers', 'turbo'):
+        Preferences(engine=key).save()
+        assert Preferences.load().engine == 'moss-only'
+        Preferences(engine=key, developer_mode=True).save()
+        assert Preferences.load().engine == key
+    Preferences(engine='turbo-er').save()
+    assert Preferences.load().engine == 'moss-only'
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr('yoho.moss_mlx.offered', lambda: True)
+    monkeypatch.setattr('yoho.dialogs.parallel_preset_available', lambda: False)
+    dialog = SettingsDialog(Preferences(engine='moss-mlx', developer_mode=True))
+    assert dialog.engine.count() == 1 and dialog.engine.currentData() == 'moss-only-mlx'
+    assert dialog.developer_engine.currentData() == 'moss-mlx' and dialog.value().engine == 'moss-mlx'
+    dialog.developer_mode.setChecked(False)
+    assert dialog.value().engine == 'moss-only-mlx'
+    dialog.close()
+    app.processEvents()
 
 
 def test_conversation_only_finishes_without_expression_models(monkeypatch):

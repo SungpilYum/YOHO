@@ -2,30 +2,35 @@
 from dataclasses import asdict
 from pathlib import Path
 from sqlite3 import Error as SQLiteError
+import sys
 from uuid import uuid4
 
 from PySide6.QtCore import QEvent, QRect, QSize, QSignalBlocker, QThreadPool, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPen
+from PySide6.QtGui import QAction, QBrush, QColor, QIcon, QKeySequence, QPen
 from PySide6.QtWidgets import (
-    QApplication, QAbstractSpinBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
-    QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QPushButton, QSpinBox,
-    QPlainTextEdit, QStackedWidget, QStyle, QStyleOptionViewItem, QSystemTrayIcon, QTabBar, QTextEdit, QToolButton, QVBoxLayout, QWidget,
+    QApplication, QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
+    QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy, QSpinBox,
+    QStackedWidget, QStyle, QStyleOptionViewItem, QSystemTrayIcon, QTabBar, QToolButton, QVBoxLayout, QWidget,
     QWidgetAction,
 )
 
 from .workbench_actions import LibraryActions
 from .workbench_management import ClientCatalog, LibraryStore
 from .workbench_navigation import EditableTitle, ROLE, ThemeSwitch, TrashTarget, WorkTree
-from .workbench_theme import FONT_FAMILY, PALETTES, STYLES, ControlArt, SpeakerStepper, brand_logo, icon, register_fonts, spinning_icon
+from .workbench_theme import (FONT_FAMILY, PALETTES, STYLES, ControlArt, SpeakerStepper,
+                              brand_logo, icon, register_fonts, spinning_icon, workbench_palette)
 from .app import AUDIO_EXTENSIONS, MainWindow, supported_file
 from .correction import TranscriptFrame
 from .dialogs import SettingsDialog
-from .preferences import Preferences
+from .moss_presets import MOSS_FULL_SPEAKERS
+from .preferences import DEVELOPER_ENGINES, Preferences, default_engine
 from .progress import clock_text, completed_ranges, completed_window_indices
 from .revisions import visible_revision
-from .theme import TranscriptDelegate, apply_theme
-from .transcription_state import ResumeStrip, TranscriptionState
+from .theme import TranscriptDelegate
+from .transcription_state import ResumeStrip, TranscriptionState, full_speaker_progress_text
 from .waveform import WaveformSlider
+from .window_chrome import WindowChrome
+from .whisper_backend import PARALLEL_PRESET, WHISPER_PRESETS, WPE_PRESET, parallel_preset_available
 from .workspace import AudioIdentity, WorkspaceStore
 from .workspace_io import WorkspaceLookup
 
@@ -121,6 +126,9 @@ class DropCard(QFrame):
 
 
 class PreviewDelegate(TranscriptDelegate):
+    def row_surface(self):
+        return self.window.colors['surface']
+
     def paint(self, painter, option, index):
         view = QStyleOptionViewItem(option)
         self.initStyleOption(view, index)
@@ -129,16 +137,18 @@ class PreviewDelegate(TranscriptDelegate):
         playing = self.window._playing_row == index.row()
         view.state &= ~(QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_HasFocus)
         rect = QRect(view.rect)
-        background = colors["edit"] if selected else colors["playing"] if playing else colors["surface"]
+        segment = self.window.doc.segments[index.row()]
         painter.save()
         if self.window.table.columns.is_collapsed(index.column()):
             painter.fillRect(rect, QColor(colors["hiddenColumn"]))
+            self.paint_speaker_rail(painter, rect, index.column(), segment)
             painter.setPen(QPen(QColor(colors["line"]), 1))
             painter.drawLine(rect.topRight(), rect.bottomRight())
             painter.restore()
             return
-        painter.fillRect(rect, QColor(background))
-        segment = self.window.doc.segments[index.row()]
+        background = self.row_background(segment, playing=playing)
+        view.backgroundBrush = QBrush(background)
+        painter.fillRect(rect, background)
         revised = visible_revision(segment, index.column()) is not None
         warning_space = 20 if self.warning(index) else 0
         view.icon = QIcon()
@@ -146,6 +156,7 @@ class PreviewDelegate(TranscriptDelegate):
         self.window.table.style().drawControl(QStyle.ControlElement.CE_ItemViewItem, view, painter, self.window.table)
         if warning_space:
             self.paint_warning(painter, rect)
+        self.paint_speaker_rail(painter, rect, index.column(), segment)
         painter.setPen(QPen(QColor(colors["focus"] if selected else colors["line"]), 1))
         painter.drawLine(rect.bottomLeft(), rect.bottomRight())
         if selected:
@@ -158,21 +169,33 @@ class PreviewDelegate(TranscriptDelegate):
 
     def style_text_editor(self, editor, col):
         super().style_text_editor(editor, col)
-        colors = self.window.colors
-        css = editor.styleSheet().replace("#247C73", colors["focus"])
-        editor.setStyleSheet(css.replace("background:" + ("#20262E" if self.window.preferences.theme == "dark" else "#FFFFFF"),
-                                         "background:" + colors["edit"]))
+        editor.setStyleSheet(editor.styleSheet().replace("#247C73", self.window.colors["focus"]))
 
 
 class WorkPane(MainWindow):
     """Each open tab keeps its own document, player, correction widget and writer."""
 
-    ready_to_transcribe = "준비됐습니다. 제목 옆 전사 도구에서 전사를 시작하세요."
+    ready_to_transcribe = "전사 방식을 선택하고 전사 시작을 누르세요."
     show_transcription_updates = False
+
+    def push_correction(self, entry):
+        self.shell.record_work_edit(self.workspace.path, entry)
+
+    def replay_correction(self, redo):
+        return self.shell.replay_management(redo)
+
+    def can_replay_correction(self, redo):
+        return bool(self.shell.catalog.history_step(redo))
+
+    def set_speaker_colors(self, enabled):
+        super().set_speaker_colors(enabled)
+        for pane in self.shell.panes():
+            if pane is not self:
+                pane.refresh_speaker_colors()
 
     def __init__(self, shell):
         super().__init__(preferences=shell.preferences, workspace_root=shell.store.root,
-                         light=shell.light, inference=shell.inference)
+                         light=shell.light, inference=shell.inference, apply_initial_theme=False)
         self.shell = shell
         self.workspace.store = self.workspace.writer.store = shell.store
         self.setParent(shell.editor_stack)
@@ -182,11 +205,10 @@ class WorkPane(MainWindow):
         self.initial_source = None
         self.saved_tab_view = None
         self.transcription_progress = {}
-        self.resume_first_window = 0
-        self.resuming_transcription = False
         self.transcription_note = ''
         self.transcription_stage = ''
         self.transcription_device = ''
+        self.transcription_speaker_device = ''
         self.live_transcript = False
         self.live_view_opened = False
         self.live_units = 0
@@ -202,6 +224,7 @@ class WorkPane(MainWindow):
         self.workspace.controls_changed.connect(self.update_transcription_tools)
         self.workspace.controls_changed.connect(self.title_editor.refresh)
         self.workspace.controls_changed.connect(self.update_transcript_view)
+        self.job_panel.speaker_changed.connect(self.update_transcript_view)
         for action in self.actions():
             if action.shortcut() == QKeySequence("Ctrl+O"):
                 self.removeAction(action)
@@ -248,21 +271,25 @@ class WorkPane(MainWindow):
             return True
         return self.shell.open_source(path)
 
-    def load_recording(self, path):
+    def load_recording(self, path, *, create_new=False):
         self.initial_source = path
         self.connected = True
-        return super().load_path(path)
+        return super().load_path(path, create_new=create_new)
 
     def other_job_running(self):
         return hasattr(self, "shell") and self.shell.transcription_blocked(self)
 
     def start_transcription(self):
-        if self.can_process_audio():
-            super().start_transcription()
+        if not self.can_process_audio():
+            return
+        if self.doc.segments or self.doc.resume_data:
+            self.create_new_work()
+            return
+        super().start_transcription(engine_key=self.selected_transcription_engine())
 
     def resume_transcription(self):
         if self.can_process_audio() and self.can_resume_audio():
-            super().resume_transcription()
+            super().resume_transcription(confirm_model_change=False)
 
     def start_speaker_analysis(self):
         self.status.setText('자동 화자 구분은 MOSS 전사에서 함께 실행합니다.')
@@ -276,28 +303,31 @@ class WorkPane(MainWindow):
 
     def create_new_work(self):
         if self.can_create_work():
-            self.workspace.new_work()
+            return self.shell.open_fresh_transcript(self)
+        return False
 
     def can_resume_audio(self):
         from .resume import can_continue
+        if (self.doc and self.doc.resume_data.get('signature', {}).get('engine') == PARALLEL_PRESET
+                and not parallel_preset_available()):
+            return False
         return bool(self.doc and can_continue(self.doc.resume_data))
 
     def launch(self, action, result_handler):
         if self.light or self.worker or self.shell.transcription_blocked(self):
             return
         if result_handler.__name__ == 'transcribed':
-            saved = self._next_transcription_config.get('resume')
-            self.resuming_transcription = saved is not None
+            config = self._next_transcription_config
+            saved = config.get('resume')
             self.transcription_progress = saved.resume_data if saved is not None else {}
-            self.resume_first_window = len(completed_window_indices(self.transcription_progress))
             self.transcription_note = ''
             self.transcription_stage = '녹음 준비 중…'
             self.transcription_device = ''
+            self.transcription_speaker_device = ''
             self.live_units = self.saved_units(saved) if saved is not None else 0
-            self.live_view_opened = self.live_transcript = bool(self.resuming_transcription and self.live_units)
+            self.live_view_opened = self.live_transcript = bool(self.live_units)
             self.live_speaker_revision = self.transcription_progress.get('speaker_revision', 0)
             self.pending_live_snapshot = None
-            self.transcript_state.rings.row.selection = None
             self.transcript_state.details_toggle.setChecked(False)
         super().launch(action, result_handler)
         self.update_editor_header()
@@ -335,6 +365,8 @@ class WorkPane(MainWindow):
         self.title_editor.pencil.setIcon(QIcon(self.shell.control_icons['pencil']))
         if not self.light:
             self.speaker_stepper.set_icons(self.shell.control_icons)
+            self.moss_choice.setIcon(icon('precision', self.colors))
+            self.wpe_choice.setIcon(icon('fast-wave', self.colors))
         self.transcript_frame.set_colors(self.colors)
         self.table.viewport().update()
         self.table.horizontalHeader().viewport().update()
@@ -376,6 +408,9 @@ class WorkPane(MainWindow):
         if not self.light:
             heading.addWidget(self.build_transcription_tools())
         layout.addLayout(heading)
+        if not self.light:
+            layout.addWidget(self.build_transcription_actions())
+            layout.addWidget(self.build_model_choices())
         self.editor_drop = self.add_drop(layout, "오디오 파일 놓기", editor=True)
 
         self.connection_notice = QFrame()
@@ -414,11 +449,15 @@ class WorkPane(MainWindow):
         layout.addWidget(self.progress_box)
         self.progress_box.hide()
         status_row = QHBoxLayout()
+        status_size = self.status.sizePolicy()
+        status_size.setRetainSizeWhenHidden(True)
+        self.status.setSizePolicy(status_size)
         status_row.addWidget(self.status, 1)
-        self.retry_empty = button("다시 전사", self.start_transcription)
+        self.retry_empty = button("실패한 구간 다시 전사", self.resume_transcription)
         self.retry_empty.hide()
         status_row.addWidget(self.retry_empty)
         status_row.addWidget(self.names_btn, 0, Qt.AlignmentFlag.AlignRight)
+        status_row.addWidget(self.speaker_colors_toggle)
         layout.addLayout(status_row)
         self.resume_strip = ResumeStrip(self.resume_transcription, self.cancel_work, self.show_illustrated_progress)
         layout.addWidget(self.resume_strip)
@@ -430,6 +469,8 @@ class WorkPane(MainWindow):
         self.transcript_frame = TranscriptFrame(self.table, self.colors)
         self.transcript_view.addWidget(self.transcript_frame)
         self.transcript_state = TranscriptionState(self.cancel_work, self.show_completed_transcript)
+        self.transcript_state.details_toggle.toggled.connect(self.resume_strip.details_toggle.setChecked)
+        self.resume_strip.details_toggle.toggled.connect(self.transcript_state.details_toggle.setChecked)
         self.transcript_view.addWidget(self.transcript_state)
         layout.addWidget(self.transcript_view, 1)
         return page
@@ -437,10 +478,11 @@ class WorkPane(MainWindow):
     def receive_transcription_snapshot(self, snapshot):
         data = snapshot.resume_data
         finished_audio = data.get('asr_complete') and not self.transcription_progress.get('asr_complete')
+        completed_window = bool(completed_window_indices(data) - completed_window_indices(self.transcription_progress))
         self.transcription_progress = data
         units = self.saved_units(snapshot)
         revision = data.get('speaker_revision', 0)
-        if ((units > self.live_units or revision > self.live_speaker_revision or finished_audio)
+        if ((units > self.live_units or revision > self.live_speaker_revision or finished_audio or completed_window)
                 and not data.get('draft_ids') and not data.get('complete')):
             self.live_units = units
             self.live_speaker_revision = revision
@@ -453,7 +495,7 @@ class WorkPane(MainWindow):
     def saved_units(snapshot):
         data = snapshot.resume_data
         if not (data.get('completed') or data.get('asr_complete') or
-                data.get('signature', {}).get('engine') == 'turbo'):
+                data.get('signature', {}).get('engine') in WHISPER_PRESETS):
             return 0
         drafts = set(data.get('draft_ids') or ())
         return sum(bool(row.text.strip()) and not row.revision_unmatched and row.id not in drafts
@@ -492,7 +534,7 @@ class WorkPane(MainWindow):
         super().report_worker_status(message)
         if self.job_panel.kind != 'convert':
             return
-        if message.startswith(('메모리에 맞춰', '메모리 부족으로')):
+        if message.startswith(('메모리에 맞춰', '메모리 부족으로', '시간표시가 빠져')):
             self.transcription_note = message
         else:
             self.transcription_stage = message
@@ -502,11 +544,15 @@ class WorkPane(MainWindow):
 
     def show_execution(self, phase, model, device):
         super().show_execution(phase, model, device)
-        if phase == 'asr' and self.job_panel.kind == 'convert':
+        if phase in ('asr', 'speakers') and self.job_panel.kind == 'convert':
             from .job_panel import DEVICE_NAMES, MODEL_NAMES
 
             name = 'MOSS' if model == 'moss-mlx' else MODEL_NAMES.get(model, model)
-            self.transcription_device = f'{name} · {DEVICE_NAMES.get(device, device)}'
+            badge = f'{name} · {DEVICE_NAMES.get(device, device)}'
+            if phase == 'asr':
+                self.transcription_device = badge
+            else:
+                self.transcription_speaker_device = badge
             self.update_transcript_view()
 
     def update_transcript_view(self):
@@ -516,12 +562,18 @@ class WorkPane(MainWindow):
         reviewing = converting and self.live_transcript
         stopping = converting and not self.cancel_btn.isEnabled()
         data = self.doc.resume_data if self.doc else {}
-        recovered = bool(self.workspace.path and self.doc and not self.worker and not data.get('complete')
-                         and self.doc.processing_state in ('cancelled', 'error'))
+        interrupted = self.doc and not data.get('complete') and self.doc.processing_state in ('cancelled', 'error')
+        recovered = bool(self.workspace.path and not self.worker and (interrupted or data.get('empty_windows')))
+        details = dict(stage=self.transcription_stage, note=self.transcription_note,
+                       model_device=self.transcription_device, speaker_device=self.transcription_speaker_device)
+        config = getattr(self, '_next_transcription_config', None) or {}
+        engine = config.get('key') or self.transcription_progress.get('signature', {}).get('engine')
+        if converting and engine in (MOSS_FULL_SPEAKERS, WPE_PRESET):
+            details['full_speaker_progress'] = full_speaker_progress_text(
+                self.job_panel.speaker_stage, self.job_panel.speaker_percent)
         if reviewing:
             self.resume_strip.show_running(self.transcription_progress, self.preferences.theme,
-                                           self.resume_first_window, stopping=stopping,
-                                           resuming=self.resuming_transcription)
+                                           stopping=stopping, **details)
         elif recovered:
             self.show_recovered_transcript(data)
         else:
@@ -529,11 +581,8 @@ class WorkPane(MainWindow):
         illustrated = converting and not reviewing
         if illustrated:
             self.transcript_state.update_state(self.preferences.theme, self.preferences.layout_density == 'compact',
-                                               self.transcription_progress, first_window=self.resume_first_window,
-                                               resuming=self.resuming_transcription, stopping=stopping,
-                                               note=self.transcription_note, stage=self.transcription_stage,
-                                               model_device=self.transcription_device,
-                                               show_enabled=bool(self.live_units))
+                                                self.transcription_progress, stopping=stopping,
+                                                show_enabled=bool(self.live_units), **details)
         self.transcript_view.setCurrentIndex(int(illustrated))
         self.table.setVisible(not illustrated)
         draft_ids = set(data.get('draft_ids', ())) if reviewing else set()
@@ -548,14 +597,20 @@ class WorkPane(MainWindow):
         self.progress_box.setVisible(self.worker is not None and not converting)
         self.cancel_btn.setVisible(self.worker is not None and self.job_panel.kind == 'range')
         self.retry_empty.setVisible(bool(self.worker is None and self.doc and not self.doc.segments
-                                        and data.get('empty_windows') and self.can_process_audio()))
+                                        and data.get('empty_windows') and self.can_resume_audio()
+                                        and self.can_process_audio()))
 
     def show_recovered_transcript(self, data):
         resumable = not self.light and self.can_resume_audio()
         if resumable:
             until = max((end for _, end in completed_ranges(self.doc)), default=0)
-            detail = f'{clock_text(until)}까지 저장됨'
-            if data.get('draft_ids'):
+            if data.get('empty_windows'):
+                detail = '저장된 대사를 유지하고 실패한 구간부터 다시 처리합니다' if until else '실패한 구간부터 다시 처리합니다'
+            else:
+                detail = f'{clock_text(until)}까지 저장됨'
+            if data.get('signature', {}).get('engine') == WPE_PRESET and data.get('draft_ids'):
+                detail += ' · 저장된 대사를 유지하고 화자를 연결합니다'
+            elif data.get('draft_ids'):
                 detail += ' · 처리 중이던 구간은 다시 전사합니다'
             if not self.connected:
                 detail += ' · 원본 오디오를 연결하세요'
@@ -587,35 +642,104 @@ class WorkPane(MainWindow):
         self.speaker_settings_action = QWidgetAction(self.transcription_menu)
         self.speaker_settings_action.setDefaultWidget(self.speaker_controls)
         self.transcription_menu.addAction(self.speaker_settings_action)
-        self.transcription_menu.addSeparator()
-        self.resume_action = self.transcription_menu.addAction("전사 이어서", self.resume_transcription)
-        self.start_action = self.transcription_menu.addAction("전사 시작", self.start_transcription)
-        self.transcription_menu.addSeparator()
-        self.new_work_action = self.transcription_menu.addAction("새 작업", self.create_new_work)
         self.audit_action = self.transcription_menu.addAction("상세 결과", self.show_speaker_report)
         self.audit_action.setVisible(False)
         self.transcription_menu.aboutToShow.connect(self.update_transcription_tools)
         return self.transcription_tools
+
+    def build_transcription_actions(self):
+        row = QWidget()
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addStretch()
+        self.new_transcription = button('새 전사', self.create_new_work)
+        self.new_transcription.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        self.new_transcription.setMinimumWidth(88)
+        self.new_transcription.setToolTip('같은 녹음으로 새 축어록 탭을 엽니다.')
+        self.resume_model = label('', 'resumeModel')
+        self.resume_model.setWordWrap(True)
+        self.resume_transcription_button = button('전사 이어서', self.resume_transcription, 'previewPrimary')
+        self.start_transcription_button = button('전사 시작', self.start_transcription, 'previewPrimary')
+        for widget in (self.new_transcription, self.resume_model, self.resume_transcription_button,
+                       self.start_transcription_button):
+            layout.addWidget(widget)
+        row.hide()
+        self.transcription_actions = row
+        return row
+
+    def build_model_choices(self):
+        widget = QWidget()
+        layout = QHBoxLayout(widget)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(label('전사 방식'))
+        self.model_buttons = QButtonGroup(widget)
+        self.moss_choice = QPushButton('화자 구분 우선 · MOSS')
+        self.wpe_choice = QPushButton('빠른 초안 · WPE')
+        self.developer_choice = QPushButton('개발자 모델')
+        for choice in (self.moss_choice, self.wpe_choice, self.developer_choice):
+            choice.setCheckable(True)
+            choice.setObjectName('transcriptionChoice')
+            choice.setIconSize(QSize(24, 24))
+            self.model_buttons.addButton(choice)
+            layout.addWidget(choice)
+        self.moss_choice.clicked.connect(lambda: setattr(self.shell, 'last_new_engine', default_engine()))
+        self.wpe_choice.clicked.connect(lambda: setattr(self.shell, 'last_new_engine', WPE_PRESET))
+        self.moss_choice.setIcon(icon('precision', self.colors))
+        self.wpe_choice.setIcon(icon('fast-wave', self.colors))
+        self.wpe_choice.setToolTip('Whisper Turbo로 전사하고 Pyannote·ERes2Net으로 화자를 구분합니다.')
+        prefer_fast = (self.shell.last_new_engine == WPE_PRESET or self.shell.last_new_engine is None
+                       and getattr(self.inference, 'prepared_device', None) == 'cpu')
+        (self.wpe_choice if prefer_fast else self.moss_choice).setChecked(True)
+        layout.addStretch()
+        self.model_choices = widget
+        widget.hide()
+        return widget
+
+    def selected_transcription_engine(self):
+        if self.wpe_choice.isChecked():
+            return WPE_PRESET
+        if self.developer_choice.isChecked() and self.preferences.developer_mode and self.preferences.engine in DEVELOPER_ENGINES:
+            return self.preferences.engine
+        return default_engine()
 
     def update_transcription_tools(self):
         if self.transcription_tools is None:
             return
         available = self.can_process_audio()
         can_create = self.can_create_work()
-        show_audit = bool(self.preferences.developer_mode and self.speaker_report())
+        parallel_report = self.parallel_speaker_report()
+        show_audit = bool(parallel_report or self.preferences.developer_mode and self.speaker_report())
         self.audit_action.setVisible(show_audit)
-        if not can_create and not show_audit:
+        data = self.doc.resume_data if self.doc else {}
+        signature = data.get('signature', {})
+        saved_engine = signature.get('engine')
+        existing = bool(self.doc and (self.doc.segments or data))
+        fresh = bool(available and not existing)
+        show_new = bool(can_create and (existing or not self.workspace.path))
+        can_resume = bool(available and self.can_resume_audio())
+        show_saved = bool(existing and saved_engine and not data.get('complete') and not self.worker)
+        if not fresh and not show_audit:
             self.transcription_menu.hide()
-        self.transcription_tools.setEnabled(can_create or show_audit)
+        self.transcription_tools.setEnabled(fresh or show_audit)
         self.menu_speaker_count_label.setText("최대 화자 수" if self.preferences.limit_speakers else "예상 화자 수")
-        self.new_work_action.setVisible(can_create)
-        self.speaker_settings_action.setVisible(available and self.preferences.engine != 'turbo')
-        self.resume_action.setVisible(available and self.can_resume_audio())
-        has_previous_work = bool(self.doc and (self.doc.segments or self.doc.resume_data))
-        empty = bool(self.doc and not self.doc.segments and self.doc.resume_data.get('empty_windows'))
-        self.start_action.setText('다시 전사…' if empty else
-                                  '처음부터 전사…' if has_previous_work else '전사 시작')
-        self.start_action.setVisible(available)
+        self.speaker_settings_action.setVisible(fresh)
+        self.new_transcription.setVisible(show_new)
+        self.start_transcription_button.setVisible(fresh)
+        self.resume_transcription_button.setVisible(can_resume)
+        self.resume_transcription_button.setText('실패한 구간부터 이어서' if data.get('empty_windows') else '전사 이어서')
+        from .job_panel import MODEL_NAMES
+        model = MODEL_NAMES.get(saved_engine, saved_engine)
+        if saved_engine in WHISPER_PRESETS:
+            model = 'Whisper Turbo' if saved_engine == 'turbo' else model
+        self.resume_model.setText(f'이어서 사용할 모델 · {model}' if can_resume else f'저장된 모델 · {model}')
+        self.resume_model.setVisible(show_saved or can_resume)
+        self.resume_transcription_button.setAccessibleDescription(self.resume_model.text() if can_resume else '')
+        self.transcription_actions.setVisible(fresh or show_new or show_saved or can_resume)
+        developer = self.preferences.developer_mode and self.preferences.engine in DEVELOPER_ENGINES
+        self.developer_choice.setVisible(developer)
+        if not developer and self.developer_choice.isChecked():
+            self.moss_choice.setChecked(True)
+        self.model_choices.setVisible(fresh)
         if hasattr(self, 'transcript_view'):
             self.update_transcript_view()
 
@@ -623,7 +747,18 @@ class WorkPane(MainWindow):
         if self.doc and self.worker is None and self.doc.resume_data.get('complete'):
             return self.doc.resume_data.get('speaker_audit', {}).get('report')
 
+    def parallel_speaker_report(self):
+        if self.doc and self.worker is None and self.doc.resume_data.get('complete'):
+            return self.doc.resume_data.get('parallel_speaker_report')
+
     def show_speaker_report(self):
+        if report := self.parallel_speaker_report():
+            score = report['silhouette']
+            separation = f'{score:.2f}' if score is not None else '비교할 군집 부족'
+            QMessageBox.information(self, '화자 연결 상세 결과',
+                f'군집 분리도 · {separation}\n화자 벡터 · {report["samples"]}개\n'
+                f'확인 필요 · {report["review_rows"]}줄' + ('\n예상 화자 수를 확인해 주세요.' if report['speaker_count_review'] else ''))
+            return
         if not self.preferences.developer_mode or not (report := self.speaker_report()):
             return
         from .speaker_report_ui import SpeakerReportDialog
@@ -638,7 +773,7 @@ class WorkPane(MainWindow):
         self.rate_control.currentIndexChanged.connect(self.change_rate)
         return self.rate_control
 
-    def open_saved(self, target):
+    def open_saved(self, target, *, restore_view=True):
         from yoho.resume import recover_progress
 
         target = target.resolve()
@@ -693,7 +828,8 @@ class WorkPane(MainWindow):
             workspace.suspended = False
         self.status.setText("작업을 불러왔습니다.")
         self.update_editor_header()
-        QTimer.singleShot(0, self, lambda: workspace.restore_view(view))
+        if restore_view:
+            QTimer.singleShot(0, self, lambda: workspace.restore_view(view))
         sibling = target.parent / audio.name
         if audio.is_file():
             self.connect_audio(audio)
@@ -878,8 +1014,10 @@ class Workbench(QMainWindow, LibraryActions):
     def __init__(self, *, workspace_root=None, catalog_path=None, preferences=None, inference=None,
                  light=False, preview=False):
         super().__init__()
+        self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
         workspace_root = Path(workspace_root) if workspace_root is not None else WorkspaceStore.default_root()
         self.preferences = preferences or Preferences.load()
+        self.last_new_engine = None
         self.inference = inference
         self.light = light
         self.preview = preview
@@ -899,7 +1037,9 @@ class Workbench(QMainWindow, LibraryActions):
         self.setWindowTitle("YOHO Light" if light else "YOHO · You Only Hear Once")
         self.setMinimumSize(920, 625)
         self.resize(1250, 850)
-        apply_theme(self.preferences)
+        app = QApplication.instance()
+        if app.style().objectName().lower() != 'fusion':
+            app.setStyle('Fusion')
 
         shell = QWidget()
         shell.setObjectName("previewShell")
@@ -928,6 +1068,8 @@ class Workbench(QMainWindow, LibraryActions):
         self.notification_timer = QTimer(self, singleShot=True, interval=8000)
         self.notification_timer.timeout.connect(self.completion_banner.hide)
         self.notification_tray = None
+        self._quit_requested = False
+        self._quit_when_idle = False
         self.pages = QStackedWidget()
         self.editor_stack = QStackedWidget()
         main.addWidget(self.pages, 1)
@@ -953,29 +1095,75 @@ class Workbench(QMainWindow, LibraryActions):
         self.apply_layout_density()
         self.apply_colors()
         self.update_history_buttons()
+        if sys.platform == 'win32' and not self.preview:
+            self.ensure_tray()
+
+    def ensure_tray(self):
+        if not QSystemTrayIcon.isSystemTrayAvailable() or self.windowIcon().isNull():
+            return None
+        if self.notification_tray is None:
+            tray = QSystemTrayIcon(self.windowIcon(), self)
+            name = 'YOHO Light' if self.light else 'YOHO'
+            tray.setToolTip(name)
+            menu = QMenu(self)
+            open_window = menu.addAction(f'{name} 열기', self.restore_from_tray)
+            menu.setDefaultAction(open_window)
+            menu.addSeparator()
+            menu.addAction('종료', self.request_tray_exit)
+            tray.setContextMenu(menu)
+            tray.activated.connect(self.tray_activated)
+            tray.messageClicked.connect(self.open_completed_job)
+            self.notification_tray = tray
+            tray.show()
+        return self.notification_tray
+
+    def tray_activated(self, reason):
+        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
+            self.restore_from_tray()
+
+    def restore_from_tray(self):
+        if self.isMinimized():
+            self.showNormal()
+        else:
+            self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def request_tray_exit(self):
+        ongoing = self.running_tab()
+        if ongoing is not None:
+            self.restore_from_tray()
+            self.activate_tab(ongoing)
+            answer = QMessageBox.question(self, 'YOHO 종료',
+                '진행 중인 작업을 중단하고 저장한 뒤 종료할까요?',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            ongoing = self.running_tab()
+            if ongoing is not None:
+                self._quit_when_idle = True
+                ongoing.cancel_work()
+                return
+        self._quit_requested = True
+        try:
+            self.close()
+        finally:
+            self._quit_requested = False
 
     def notify_completed(self, pane, title):
         self.completed_pane = pane
         self.completion_text.setText(title)
         self.completion_banner.show()
         self.notification_timer.start()
-        if (not self.isActiveWindow() and QSystemTrayIcon.isSystemTrayAvailable()
-                and QSystemTrayIcon.supportsMessages() and not self.windowIcon().isNull()):
-            if self.notification_tray is None:
-                self.notification_tray = QSystemTrayIcon(self.windowIcon(), self)
-                self.notification_tray.setToolTip('YOHO')
-                self.notification_tray.messageClicked.connect(self.open_completed_job)
-                self.notification_tray.show()
-            self.notification_tray.showMessage('YOHO', title, QSystemTrayIcon.MessageIcon.Information, 8000)
+        if not self.isActiveWindow() and QSystemTrayIcon.supportsMessages():
+            if tray := self.ensure_tray():
+                tray.showMessage(tray.toolTip(), title, QSystemTrayIcon.MessageIcon.Information, 8000)
 
     def open_completed_job(self):
         self.completion_banner.hide()
         if self.completed_pane in self.panes():
             self.activate_tab(self.completed_pane)
-        if self.isMinimized():
-            self.showNormal()
-        self.raise_()
-        self.activateWindow()
+        self.restore_from_tray()
 
     def build_sidebar(self):
         rail = QFrame()
@@ -1026,6 +1214,7 @@ class Workbench(QMainWindow, LibraryActions):
         self.theme_switch = ThemeSwitch(self.preferences.theme)
         self.theme_switch.toggled.connect(lambda light: self.set_preview_theme("light" if light else "dark"))
         layout.addWidget(self.theme_switch)
+        self.window_chrome = WindowChrome(self, frame, self.tabs, layout)
         return frame
 
     def page_layout(self, name=None):
@@ -1090,6 +1279,8 @@ class Workbench(QMainWindow, LibraryActions):
         right.addWidget(self.unclassified_tree, 1)
         self.trash_target = TrashTarget()
         self.trash_target.discarded.connect(self.trash_selection)
+        self.trash_view = button("휴지통 보기", self.show_trash, "plain")
+        self.trash_target.layout().addWidget(self.trash_view)
         layout.addWidget(self.trash_target, alignment=Qt.AlignmentFlag.AlignHCenter)
         return page
 
@@ -1161,14 +1352,16 @@ class Workbench(QMainWindow, LibraryActions):
             self.active.update_editor_header()
         self.to_running.setVisible(self.running_tab() is not None and (page != "editor" or self.active != self.running_tab()))
 
-    def all_works(self):
+    def all_works(self, *, trashed=False):
         works = []
-        for path in self.store.root.glob("*/*.yoho"):
-            if self.catalog.trashed(path):
+        for path in self.store.work_files():
+            if self.catalog.trashed(path) != trashed:
                 continue
             try:
                 works.append((path, self.store.inspect(path)))
             except (OSError, SQLiteError, ValueError, TypeError, KeyError):
+                if trashed:
+                    works.append((path, {}))
                 continue
         return sorted(works, key=lambda pair: pair[1].get("saved_ns", 0), reverse=True)
 
@@ -1286,7 +1479,23 @@ class Workbench(QMainWindow, LibraryActions):
         self.close_tab(self.tab_index(pane))
         return False
 
-    def open_saved(self, path):
+    def open_fresh_transcript(self, previous):
+        audio = previous.workspace.audio
+        if audio is None or not audio.is_file() or not previous.workspace.identity.unchanged(audio):
+            previous.status.setText('녹음 파일이 바뀌었거나 연결이 끊겼습니다. 다시 연결해 주세요.')
+            return False
+        if previous.workspace.path is not None:
+            previous.table.itemDelegate().commit_active()
+            if not previous.save_work():
+                return False
+        pane = self.add_tab(f'{audio.stem} / 새 축어록')
+        if pane.load_recording(audio, create_new=True):
+            self.activate_tab(pane)
+            return True
+        self.close_tab(self.tab_index(pane))
+        return False
+
+    def open_saved(self, path, *, restore_view=True):
         path = path.resolve()
         if not supported_file(path) or path.suffix.lower() != ".yoho" or self.catalog.trashed(path):
             return False
@@ -1295,7 +1504,7 @@ class Workbench(QMainWindow, LibraryActions):
                 self.activate_tab(pane)
                 return True
         pane = self.add_tab("축어록")
-        if pane.open_saved(path):
+        if pane.open_saved(path, restore_view=restore_view):
             if self.preview and pane.workspace.path is not None:
                 self.catalog.import_labels([(pane.workspace.path, self.store.inspect(pane.workspace.path))])
             if not path.is_relative_to(self.store.root.resolve()):
@@ -1387,6 +1596,9 @@ class Workbench(QMainWindow, LibraryActions):
         running = self.running_tab()
         if running is None:
             self.spin_timer.stop()
+            if self._quit_when_idle:
+                self._quit_when_idle = False
+                QTimer.singleShot(0, self, self.request_tray_exit)
         elif not self.spin_timer.isActive():
             self.spin_timer.start()
         self.to_running.setVisible(running is not None and (self.page != "editor" or self.active is not running))
@@ -1421,7 +1633,7 @@ class Workbench(QMainWindow, LibraryActions):
             pane.apply_layout_density()
 
     def open_settings(self):
-        dialog = SettingsDialog(self.preferences, self, light=self.light)
+        dialog = SettingsDialog(self.preferences, self, light=self.light, task_model_choices=True)
         result = dialog.exec()
         if result == 2:
             self.pick_file(self.open_saved, work_only=True)
@@ -1431,6 +1643,9 @@ class Workbench(QMainWindow, LibraryActions):
                 from .startup import ensure_model
                 if not ensure_model(self, self.inference, preferences.engine, preferences.theme):
                     preferences.engine = self.preferences.engine
+                    preferences.general_engine = self.preferences.general_engine
+                    if preferences.engine in DEVELOPER_ENGINES:
+                        preferences.developer_mode = self.preferences.developer_mode
             self.preferences = preferences
             for pane in self.panes():
                 pane.preferences = self.preferences
@@ -1464,7 +1679,12 @@ class Workbench(QMainWindow, LibraryActions):
                     'QPushButton#nav {padding-left:8px;} QTabBar::tab {padding:4px 7px;} '
                     'QComboBox {padding:3px 23px 3px 7px;} QHeaderView::section {padding:5px 6px;} '
                     'QLabel#previewPageTitle,QLineEdit#transcriptTitleInput {font-size:19px;}')
-        QApplication.instance().setStyleSheet(css)
+        app = QApplication.instance()
+        palette = workbench_palette(self.colors)
+        if app.palette() != palette:
+            app.setPalette(palette)
+        if app.styleSheet() != css:
+            app.setStyleSheet(css)
         self.home_drop.update_icon(self.colors)
         self.trash_target.update_icon(self.colors)
         self.undo_button.setIcon(icon("undo", self.colors))
@@ -1476,6 +1696,7 @@ class Workbench(QMainWindow, LibraryActions):
             self.logo.setPixmap(logo)
         self.theme_switch.colors = self.colors
         self.theme_switch.update()
+        self.window_chrome.update_icons(self.colors)
         self.refresh_icons()
         for pane in self.panes():
             pane.refresh_paint()
@@ -1486,29 +1707,60 @@ class Workbench(QMainWindow, LibraryActions):
 
     def eventFilter(self, receiver, event):
         if (isinstance(receiver, QWidget) and (receiver is self or self.isAncestorOf(receiver))
-                and event.type() == QEvent.Type.KeyPress and event.modifiers() == Qt.KeyboardModifier.ControlModifier
-                and event.key() in (Qt.Key.Key_Z, Qt.Key.Key_Y)):
-            widget = receiver
-            while widget is not None:
-                if isinstance(widget, (QLineEdit, QPlainTextEdit, QTextEdit, QAbstractSpinBox)):
-                    return False
-                widget = widget.parentWidget()
-            self.replay_management(event.key() == Qt.Key.Key_Y)
+                and event.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress)
+                and event.modifiers() == Qt.KeyboardModifier.ControlModifier
+                and event.key() in (Qt.Key.Key_Z, Qt.Key.Key_Y) and QApplication.activeModalWidget() is None):
+            if self.active and getattr(self.active.table.itemDelegate().active_editor, 'composing', False):
+                return False
+            event.accept()
+            if event.type() == QEvent.Type.KeyPress:
+                self.replay_management(event.key() == Qt.Key.Key_Y)
             return True
         return super().eventFilter(receiver, event)
 
     def closeEvent(self, event):
+        if (sys.platform == 'win32' and not self.preview and not self._quit_requested
+                and self.ensure_tray() is not None):
+            self.hide()
+            event.ignore()
+            return
         ongoing = next((pane for pane in self.panes() if pane.worker is not None), None)
         if ongoing is not None:
             self.activate_tab(ongoing)
             ongoing.status.setText("진행 중인 작업을 중단하거나 완료한 뒤 닫아 주세요.")
             event.ignore()
             return
+        self.catalog.reload()
+        trash = tuple(stem for stem, pending in self.catalog.data["trash"].items() if pending)
+        if trash:
+            if self.isHidden() or self.isMinimized():
+                self.restore_from_tray()
+            answer = QMessageBox.warning(self, "YOHO 종료 · 휴지통 비우기",
+                f"종료하면 휴지통의 축어록 {len(trash)}개가 영구 삭제됩니다.\n"
+                "삭제한 축어록은 복원할 수 없습니다. 종료할까요?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel)
+            if answer != QMessageBox.StandardButton.Yes:
+                self.restore_from_tray()
+                event.ignore()
+                return
         for pane in self.panes():
             if not self.close_tab(self.tab_index(pane)):
                 event.ignore()
                 return
+        if trash:
+            try:
+                failures = self.catalog.purge(trash, self.store.remove_trashed)
+            except OSError as error:
+                failures = [str(error)]
+            if failures:
+                self.restore_from_tray()
+                self.refresh_managed_items()
+                QMessageBox.warning(self, "휴지통 비우기 실패", "\n".join(failures))
+                event.ignore()
+                return
         if self.inference is not None:
             self.inference.close()
+        if self.notification_tray is not None:
+            self.notification_tray.hide()
         QApplication.instance().removeEventFilter(self)
         event.accept()

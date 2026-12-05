@@ -6,6 +6,20 @@ from yoho.revisions import edit
 import pytest
 
 
+def test_structural_edit_wins_over_an_older_complete_checkpoint(tmp_path):
+    audio = tmp_path / 'audio.wav'
+    audio.write_bytes(b'audio')
+    identity = fingerprint(audio)
+    data = {'signature': {'audio_sha256': identity.digest}, 'windows': [[0, 2]], 'completed': [0], 'complete': True}
+    kept = Segment(0, 1, '보관할 대화')
+    deleted = Segment(1, 2, '삭제한 대화')
+    modified = Transcript(str(audio), [kept], resume_data={**data, 'row_revision': 1})
+    stale = Transcript(str(audio), [kept, deleted], resume_data=data)
+    file = tmp_path / 'job.yoho'
+    file.with_suffix('.yoho.progress.json').write_text(encode_document(stale), encoding='utf-8')
+    assert recover_progress(modified, file, identity) is modified
+
+
 def test_resume_signature_and_ai_inputs_preserve_saved_user():
     s=Segment(0,1,'AI','A');edit(s,'text','수정')
     doc=Transcript('a',[s],resume_data={'signature':{'engine':'moss'},'completed':[0],'until':20})
@@ -31,6 +45,32 @@ def test_disk_first_progress_recovers_unseen_window_without_losing_corrections(t
     latest.resume_data['signature']['audio_sha256']='wrong'
     atomic_write(tmp_path/'job.yoho.progress.json',encode_document(latest))
     with pytest.raises(ValueError):recover_progress(saved,path,identity)
+
+
+def test_replanned_recovery_beats_legacy_false_completion(tmp_path):
+    from yoho.progress import amounts
+    from yoho.resume import can_continue
+
+    audio = tmp_path / 'a.wav'
+    audio.write_bytes(b'audio')
+    identity = fingerprint(audio)
+    signature = {'format': 2, 'engine': 'moss', 'audio_sha256': identity.digest}
+    old = Transcript(str(audio), resume_data={'signature': signature, 'duration': 60,
+        'windows': [[0, 30], [30, 60]], 'completed': [0, 1],
+        'empty_windows': [0], 'until': 60, 'complete': True})
+    row = Segment(34, 45, '저장된 대사', 'B')
+    old.segments.append(row)
+    replanned = deepcopy(old)
+    replanned.resume_data = {'signature': signature, 'duration': 60, 'until': 60,
+        'windows': [[0, 15], [15, 30], [30, 60]], 'completed': [2],
+        'format_windows': [0, 1], 'window_revision': 1}
+    path = tmp_path / 'job.yoho'
+    atomic_write(tmp_path / 'job.yoho.progress.json', encode_document(replanned))
+
+    assert can_continue(old.resume_data) and amounts(old) == (60, 30, 60, 30)
+    restored = recover_progress(old, path, identity)
+    assert restored.resume_data == replanned.resume_data
+    assert restored.segments[0].id == row.id
 
 
 def test_whisper_resume_crops_audio_and_offsets_word_times(tmp_path,monkeypatch):

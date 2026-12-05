@@ -3,11 +3,15 @@ import json
 import re
 from platformdirs import user_config_path
 from .domain import atomic_write
+from .moss_presets import MOSS_AUDIT_PRESETS, MOSS_FULL_SPEAKERS, MOSS_ONLY, MOSS_ONLY_MLX, MOSS_ONLY_PRESETS, MOSS_PRESETS
+from .whisper_backend import PARALLEL_PRESET, WHISPER_PRESETS, parallel_preset_available
+
+DEVELOPER_ENGINES = (*MOSS_AUDIT_PRESETS, MOSS_FULL_SPEAKERS, 'turbo')
 
 
 def default_engine():
     from .moss_mlx import offered
-    return 'moss-mlx' if offered() else 'moss'
+    return MOSS_ONLY_MLX if offered() else MOSS_ONLY
 
 
 @dataclass
@@ -21,6 +25,7 @@ class Preferences:
     transcript_font_px: int = 16
     layout_density: str = 'standard'
     theme: str = 'light'
+    speaker_colors: bool = True
     light_ai: str = '#000000'
     light_user: str = '#1565c0'
     dark_ai: str = '#e6edf3'
@@ -28,6 +33,7 @@ class Preferences:
     memory_policy: str = 'stable'
     limit_speakers: bool = False
     developer_mode: bool = False
+    general_engine: str | None = None
 
     @staticmethod
     def path():
@@ -40,14 +46,12 @@ class Preferences:
             p = cls(**{f.name: data[f.name] for f in fields(cls) if f.name in data})
             if p.theme not in ('light','dark'):p.theme='light'
             defaults=cls()
-            if p.engine == 'moss' and defaults.engine == 'moss-mlx' and not data.get('engine_choice_saved'):
-                p.engine = defaults.engine
-            if p.engine == 'moss-mlx' and defaults.engine != 'moss-mlx':
-                p.engine = defaults.engine
+            if type(p.speaker_colors) is not bool:
+                p.speaker_colors = defaults.speaker_colors
             for name in ('light_ai','light_user','dark_ai','dark_user'):
                 if not isinstance(getattr(p,name),str) or not re.fullmatch(r'#[0-9a-fA-F]{6}',getattr(p,name)):
                     setattr(p,name,getattr(defaults,name))
-            if p.engine not in ('moss', 'moss-mlx', 'turbo') or p.language not in ('ko', 'en', ''):
+            if p.engine not in (*MOSS_PRESETS, *WHISPER_PRESETS) or p.language not in ('ko', 'en', ''):
                 return cls()
             if not isinstance(p.hotwords, str) or p.playback_rate not in (.5, .75, 1., 1.25, 1.5, 2.):
                 return cls()
@@ -62,6 +66,17 @@ class Preferences:
             for name in ('limit_speakers', 'developer_mode'):
                 if type(getattr(p, name)) is not bool:
                     setattr(p, name, False)
+            parallel = parallel_preset_available()
+            if p.general_engine != PARALLEL_PRESET or not parallel:
+                p.general_engine = None
+            if (p.engine in MOSS_ONLY_PRESETS or (p.engine == PARALLEL_PRESET and not parallel)):
+                p.engine = defaults.engine
+            elif p.engine in DEVELOPER_ENGINES and not p.developer_mode:
+                p.engine = p.general_engine or defaults.engine
+            elif p.engine == 'moss-mlx' and defaults.engine != MOSS_ONLY_MLX:
+                p.engine = 'moss'
+            if p.engine not in DEVELOPER_ENGINES:
+                p.general_engine = None
             return p
         except (OSError, ValueError, TypeError):
             return cls()

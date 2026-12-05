@@ -1,6 +1,7 @@
 from datetime import datetime
 import json
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -79,7 +80,10 @@ def test_editor_title_is_saved_with_the_work(tmp_path, monkeypatch):
         preview.close()
 
 
-def test_transcription_menu_follows_work_state(tmp_path, monkeypatch):
+def test_transcription_controls_follow_work_state(tmp_path, monkeypatch):
+    from yoho.app import MainWindow
+    from yoho.whisper_backend import WPE_PRESET
+
     monkeypatch.setattr(PreviewPreferences, "path", staticmethod(lambda: tmp_path / "preferences.json"))
     app, preview = make_preview(tmp_path)
     try:
@@ -90,11 +94,18 @@ def test_transcription_menu_follows_work_state(tmp_path, monkeypatch):
         wait(app, lambda: pane.workspace.path is not None)
         assert pane.transcription_tools.isEnabled()
         assert not pane.workspace.new_button.isVisible()
-        assert pane.new_work_action.isVisible() and pane.new_work_action.isEnabled()
-        assert pane.start_action.text() == "전사 시작"
-        assert not pane.resume_action.isVisible()
+        assert pane.model_choices.isVisible() and pane.start_transcription_button.isVisible()
+        assert not pane.new_transcription.isVisible() and not pane.resume_transcription_button.isVisible()
         assert not pane.transcribe_btn.isVisible() and pane.progress_box.isHidden()
         assert QFontInfo(pane.editor_heading.font()).family() == FONT_FAMILY
+        calls = []
+        monkeypatch.setattr(MainWindow, 'start_transcription', lambda _pane, *, engine_key: calls.append(engine_key))
+        monkeypatch.setattr(MainWindow, 'resume_transcription',
+                            lambda current, *, confirm_model_change: calls.append((
+                                current.doc.resume_data['signature']['engine'], confirm_model_change)))
+        pane.wpe_choice.click()
+        pane.start_transcription_button.click()
+        assert calls == [WPE_PRESET]
         menu = pane.transcription_menu
         shown = []
 
@@ -120,25 +131,31 @@ def test_transcription_menu_follows_work_state(tmp_path, monkeypatch):
         wait(app, lambda: bool(shown))
         assert shown == [(True, 3, True, 4)] and not menu.isVisible() and pane.worker is None
 
-        pane.doc.resume_data = {"signature": {"engine": "moss", "format": 2}, "complete": False,
+        pane.doc.resume_data = {"signature": {"engine": WPE_PRESET, "format": 2}, "complete": False,
                                 "windows": [[0, 20], [20, 40]], "completed": [0]}
         pane.update_editor_header()
-        assert pane.resume_action.isVisible() and pane.start_action.text() == "처음부터 전사…"
-        questions = []
-        monkeypatch.setattr(QMessageBox, "question", lambda *args: questions.append(args) or QMessageBox.StandardButton.No)
-        pane.start_action.trigger()
-        assert questions[-1][-1] == QMessageBox.StandardButton.No
-        assert pane.worker is None and pane.doc.resume_data["signature"]
+        assert not pane.model_choices.isVisible()
+        assert pane.resume_transcription_button.isVisible() and pane.new_transcription.isVisible()
+        assert pane.resume_model.isVisible() and 'Whisper Turbo' in pane.resume_model.text()
+        pane.resume_transcription_button.click()
+        assert calls[-1] == (WPE_PRESET, False)
 
         completed = next(path for path, meta in preview.all_works() if meta.get("preview_session") == 3)
         assert preview.open_saved(completed)
         pane = preview.active
         wait(app, lambda: pane.connected)
-        assert pane.start_action.text() == "처음부터 전사…"
-        assert not pane.resume_action.isVisible() and pane.progress_box.isHidden()
+        assert not pane.model_choices.isVisible() and pane.new_transcription.isVisible()
+        assert pane.new_transcription.text() == '새 전사'
+        assert pane.new_transcription.width() >= pane.new_transcription.sizeHint().width()
+        assert not pane.resume_transcription_button.isVisible() and pane.progress_box.isHidden()
         original = pane.workspace.path
-        pane.new_work_action.trigger()
-        assert pane.workspace.path != original and not pane.doc.segments
+        count = preview.tabs.count()
+        pane.new_transcription.click()
+        fresh = preview.active
+        wait(app, lambda: fresh.workspace.path is not None)
+        assert fresh is not pane and preview.tabs.count() == count + 1
+        assert fresh.workspace.path != original and not fresh.doc.segments and fresh.model_choices.isVisible()
+        assert pane.workspace.path == original and pane.doc.segments
         assert preview.store.load(original)[0].segments
         preview.resize(930, 700)
         app.processEvents()
@@ -191,6 +208,87 @@ def test_rounded_transcript_and_hidden_column_shades(tmp_path, monkeypatch):
             table.columns.create_menu(4).actions()[0].trigger()
             assert not table.columns.is_collapsed(0)
             assert table.horizontalHeaderItem(0).text() == "시작"
+    finally:
+        preview.close()
+        app.processEvents()
+
+
+def test_workbench_keeps_row_and_dialog_backgrounds_in_sync(tmp_path, monkeypatch):
+    from yoho.domain import Segment
+    from yoho.row_editor_check import visual_theme_check
+
+    monkeypatch.setattr(PreviewPreferences, 'path', staticmethod(lambda: tmp_path / 'preferences.json'))
+    app, preview = make_preview(tmp_path)
+    try:
+        path = next(path for path, meta in preview.all_works() if meta.get('preview_session') == 3)
+        assert preview.open_saved(path)
+        pane = preview.active
+        wait(app, lambda: pane.connected)
+        pane.doc.segments = [Segment(0, 1, '첫 발화', 'A'), Segment(1, 2, '둘째 발화', 'B'),
+                             Segment(2, 3, '셋째 발화', '미지정')]
+        pane.refresh_table()
+        themes = visual_theme_check(app, preview, pane)
+        assert themes['light']['time_fields'] != themes['dark']['time_fields']
+        assert themes['light']['speaker_row_colors'] != themes['dark']['speaker_row_colors']
+        assert themes['light']['speaker_rails'][:2] == ['#c58500', '#325edd']
+        assert themes['dark']['speaker_rails'][:2] == ['#ffd35a', '#90b2ff']
+    finally:
+        preview.close()
+        app.processEvents()
+
+
+def test_speaker_colors_toggle_persists_across_tabs_and_preserves_active_editor(tmp_path, monkeypatch):
+    from yoho.dialogs import SettingsDialog
+
+    config = tmp_path / 'preferences.json'
+    monkeypatch.setattr(PreviewPreferences, 'path', staticmethod(lambda: config))
+    app, preview = make_preview(tmp_path)
+    try:
+        works = {meta['preview_title']: path for path, meta in preview.all_works()}
+        assert preview.open_saved(works['녹음 02'])
+        first = preview.active
+        assert preview.open_saved(works['세 번째 상담'])
+        second = preview.active
+        wait(app, lambda: second.connected)
+
+        assert first.speaker_colors_toggle.isChecked() and second.speaker_colors_toggle.isChecked()
+        assert second.speaker_colors_toggle.isVisible()
+        assert second.speaker_colors_toggle.x() > second.names_btn.x()
+        right_side = second.names_btn.x(), second.speaker_colors_toggle.x()
+        second.worker, second.job_panel.kind, second.live_units = object(), 'convert', 1
+        try:
+            second.show_completed_transcript()
+            app.processEvents()
+            assert second.status.isHidden()
+            assert (second.names_btn.x(), second.speaker_colors_toggle.x()) == right_side
+        finally:
+            second.worker, second.job_panel.kind = None, None
+            second.live_transcript = second.live_view_opened = False
+            second.update_transcript_view()
+        segment = second.doc.segments[0]
+        saved_text = segment.text
+        second.begin_correction(segment.id, 3, play=False)
+        delegate = second.table.itemDelegate()
+        editor = delegate.active_editor
+        editor.setText('입력 중인 대화')
+        editor.setCursorPosition(4)
+        QTest.mouseClick(second.speaker_colors_toggle, Qt.MouseButton.LeftButton, pos=QPoint(14, 8))
+        app.processEvents()
+        assert not second.speaker_colors_toggle.isChecked() and not first.speaker_colors_toggle.isChecked()
+        assert delegate.active_editor is editor and editor.text() == '입력 중인 대화' and segment.text == saved_text
+        assert editor.cursorPosition() == 4
+        assert second.colors['surface'].lower() in editor.styleSheet().lower()
+        assert PreviewPreferences.load().speaker_colors is False
+        settings = SettingsDialog(preview.preferences, preview)
+        assert settings.value().speaker_colors is False
+        settings.deleteLater()
+
+        QTest.keyClick(editor, Qt.Key.Key_Return)
+        app.processEvents()
+        assert segment.text == '입력 중인 대화'
+        first.speaker_colors_toggle.click()
+        assert first.speaker_colors_toggle.isChecked() and second.speaker_colors_toggle.isChecked()
+        assert PreviewPreferences.load().speaker_colors is True
     finally:
         preview.close()
         app.processEvents()
@@ -549,7 +647,10 @@ def test_batch_export_defaults_to_creation_date_and_never_collides(tmp_path, mon
         assert {path.name for path in directory.iterdir()} == {
             original.name, f"내담자 A_3회기_{date} (2).txt", f"녹음 02_{date2}.txt", f"녹음 03_{date3}.txt"
         }
-        assert "상담자1" in (directory / f"녹음 03_{date3}.txt").read_text(encoding="utf-8-sig")
+        assigned_text = (directory / f"내담자 A_3회기_{date} (2).txt").read_text(encoding="utf-8-sig")
+        assert assigned_text.startswith('내담자: 내담자 A\n회기: 3회기\n\n')
+        unassigned_text = (directory / f"녹음 03_{date3}.txt").read_text(encoding="utf-8-sig")
+        assert unassigned_text.startswith('내담자: 미지정\n회기: 미지정\n\n') and '상담자1' in unassigned_text
     finally:
         preview.close()
         app.processEvents()
@@ -579,4 +680,125 @@ def test_management_history_keeps_last_ten_and_home_click_opens_picker(tmp_path,
         assert len(opened) == 1 and "*.mp3" in opened[0]
     finally:
         preview.close()
+        app.processEvents()
+
+
+def test_unified_undo_follows_edit_order_across_tabs_and_survives_reopening(tmp_path, monkeypatch):
+    monkeypatch.setattr(PreviewPreferences, "path", staticmethod(lambda: tmp_path / "preferences.json"))
+    app, preview = make_preview(tmp_path)
+    try:
+        works = dict((meta["preview_title"], path) for path, meta in preview.all_works())
+        path, other = works["세 번째 상담"], works["녹음 02"]
+        assert preview.open_saved(path)
+        pane = preview.active
+        app.processEvents()
+        row = pane.doc.segments[0]
+        original = row.text
+        pane.begin_correction(row.id, 3, play=False)
+        editor = pane.table.itemDelegate().active_editor
+        editor.setText("첫 번째 축어록의 수정")
+        QTest.keyClick(editor, Qt.Key.Key_Return)
+        app.processEvents()
+        owner = preview.catalog.owner(path)
+        preview.assign_files((path,), None)
+        assert preview.catalog.owner(path) is None
+        assert preview.open_saved(other)
+        other_pane = preview.active
+        app.processEvents()
+        other_row = other_pane.doc.segments[0]
+        other_text = other_row.text
+        other_pane.begin_correction(other_row.id, 3, play=False)
+        other_editor = other_pane.table.itemDelegate().active_editor
+        other_editor.setText("두 번째 축어록에서 편집 중")
+        QTest.keyClick(other_editor, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        assert other_row.text == other_text
+        QTest.keyClick(other_pane.table, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        assert preview.catalog.owner(path) == owner and row.text == "첫 번째 축어록의 수정"
+        assert preview.close_tab(preview.tab_index(pane))
+        preview.show_page("clients")
+        preview.undo_button.click()
+        app.processEvents()
+        assert preview.active.workspace.path == path and preview.active.doc.segments[0].text == original
+        assert preview.active.table.itemDelegate().active_editor.segment_id == row.id
+        preview.redo_button.click()
+        assert preview.active.doc.segments[0].text == "첫 번째 축어록의 수정"
+        assert preview.close()
+
+        app, preview = make_preview(tmp_path)
+        preview.undo_button.click()
+        app.processEvents()
+        assert preview.active.workspace.path == path and preview.active.doc.segments[0].text == original
+    finally:
+        preview.close()
+        app.processEvents()
+
+
+def test_trash_is_recoverable_beyond_history_limit_and_purges_only_after_confirmation(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QListWidget
+
+    monkeypatch.setattr(PreviewPreferences, "path", staticmethod(lambda: tmp_path / "preferences.json"))
+    app, preview = make_preview(tmp_path)
+    answers = iter((QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Yes))
+    notices = []
+
+    def warning(_parent, title, text, *args):
+        notices.append((title, text, args))
+        return next(answers)
+
+    monkeypatch.setattr(QMessageBox, "warning", warning)
+    try:
+        works = {meta["preview_title"]: (path, meta) for path, meta in preview.all_works()}
+        kept, _ = works["세 번째 상담"]
+        removed, meta = works["녹음 02"]
+        original_audio = Path(meta['audio_path'])
+        exported = tmp_path / 'external-export.yoho'
+        preview.store.copy_work(removed, exported)
+        assert preview.trash_selection((), (kept,))
+        for index in range(11):
+            preview.catalog.change_name(f"새 내담자 {index}")
+        assert all(step['title'] != "축어록 1개 휴지통" for step in preview.catalog.data['history'])
+
+        def restore_item(dialog):
+            files = dialog.findChild(QListWidget)
+            assert files.count() == 1 and files.item(0).data(Qt.ItemDataRole.UserRole) == kept.stem
+            files.item(0).setSelected(True)
+            return QDialog.DialogCode.Accepted
+
+        monkeypatch.setattr(QDialog, "exec", restore_item)
+        preview.trash_view.click()
+        assert not preview.catalog.trashed(kept)
+
+        assert preview.open_saved(removed)
+        pane = preview.active
+        app.processEvents()
+        pane.begin_correction(pane.doc.segments[0].id, 3, play=False)
+        editor = pane.table.itemDelegate().active_editor
+        editor.setText("삭제할 작업의 편집 이력")
+        QTest.keyClick(editor, Qt.Key.Key_Return)
+        app.processEvents()
+        progress = Path(str(removed) + '.progress.json')
+        progress.write_text('{}', encoding='utf-8')
+        assert preview.trash_selection((), (removed,))
+        assert kept.exists() and removed.exists() and progress.exists()
+        if sys.platform == 'win32':
+            with monkeypatch.context() as tray:
+                tray.setattr(preview, 'preview', False)
+                tray.setattr(preview, 'ensure_tray', lambda: object())
+                assert not preview.close()
+                assert not preview.isVisible() and not notices and removed.exists()
+            preview.show()
+        assert not preview.close()
+        assert removed.exists() and progress.exists() and preview.isVisible()
+        assert preview.close()
+        assert kept.exists() and not removed.exists() and not progress.exists()
+        assert exported.exists() and original_audio.exists()
+        assert len(notices) == 2 and all('1개가 영구 삭제' in body for _, body, _ in notices)
+        catalog = ClientCatalog(preview.catalog.path)
+        assert not catalog.trashed(removed)
+        assert all(step.get('work') != removed.stem for step in catalog.data['history'])
+        assert "삭제할 작업의 편집 이력" not in catalog.path.read_text(encoding="utf-8")
+    finally:
+        if preview.isVisible():
+            preview.catalog.restore(preview.catalog.data['trash'])
+            preview.close()
         app.processEvents()

@@ -86,6 +86,44 @@ def test_review_warning_enter_saves_acknowledgement_and_moves_to_next_row(window
     assert visible_warning(saved.segments[1], 3) == ENGLISH
 
 
+def test_enter_edit_and_warning_are_undone_together_with_cursor(windows, tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from yoho.review_warnings import ENGLISH, visible_warning
+
+    app, make = windows
+    window = make()
+    load(app, window, audio_file(tmp_path / 'undo.wav'))
+    first = Segment(0, 1, 'Original', 'A', review_warnings={'text': ENGLISH})
+    second = Segment(1, 2, 'Next', 'B')
+    window.apply_partial(Transcript(window.doc.audio_path, [first, second]))
+    first, second = window.doc.segments
+    window.begin_correction(first.id, 3)
+    delegate = window.table.itemDelegate()
+    delegate.active_editor.setText('수정한 대사')
+    QTest.keyClick(delegate.active_editor, Qt.Key.Key_Return)
+    app.processEvents()
+    assert delegate.active_editor.segment_id == second.id
+    assert first.text == '수정한 대사' and not visible_warning(first, 3)
+
+    QTest.keyClick(delegate.active_editor, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    app.processEvents()
+    assert delegate.active_editor.segment_id == first.id
+    assert first.text == 'Original' and visible_warning(first, 3) == ENGLISH
+    QTest.keyClick(delegate.active_editor, Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier)
+    app.processEvents()
+    assert delegate.active_editor.segment_id == second.id
+    assert first.text == '수정한 대사' and not visible_warning(first, 3)
+    QTest.keyClick(delegate.active_editor, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    app.processEvents()
+    QTest.keyClick(delegate.active_editor, Qt.Key.Key_Return)
+    app.processEvents()
+    assert first.text == 'Original' and not visible_warning(first, 3)
+    QTest.keyClick(delegate.active_editor, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    app.processEvents()
+    assert first.text == 'Original' and visible_warning(first, 3) == ENGLISH
+
+
 def test_normal_close_restores_edits_cell_cursor_and_paused_audio(windows,tmp_path):
     app,make=windows;audio=audio_file(tmp_path/'audio.wav')
     w=make();load(app,w,audio);fill(w)

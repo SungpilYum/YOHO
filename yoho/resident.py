@@ -3,16 +3,18 @@ import multiprocessing as mp
 from queue import Empty, Full
 
 from PySide6.QtCore import QThread, Signal
+from .moss_presets import MOSS_AUDIT_PRESETS, MOSS_MLX_PRESETS, MOSS_TORCH_PRESETS
+from .whisper_backend import PARALLEL_PRESET, WHISPER_PRESETS
 
 
 def prepare_engine(key, report):
     from .runtime import device_spec
 
-    if key == 'moss-mlx':
+    if key in MOSS_MLX_PRESETS:
         from .moss_mlx import warmup_model
         warmup_model(report)
         return 'mlx'
-    if key == 'turbo':
+    if key in WHISPER_PRESETS:
         from .engine import prepare_whisper
         from .whisper_backend import preferred_device
         device = preferred_device()
@@ -59,10 +61,14 @@ def serve_jobs(commands, events, cancel, shutdown, read_ack, embedding):
             continue
         if command == 'prepare':
             try:
-                if prepared_key not in (None, data):
+                if data not in (*MOSS_AUDIT_PRESETS, PARALLEL_PRESET):
+                    embedding.close()
+                same_engine = any(prepared_key in family and data in family for family in (
+                    WHISPER_PRESETS, MOSS_MLX_PRESETS, MOSS_TORCH_PRESETS))
+                if prepared_key not in (None, data) and not same_engine:
                     from .runtime import clear_models
                     clear_models()
-                    if prepared_key == 'moss-mlx':
+                    if prepared_key in MOSS_MLX_PRESETS:
                         from mlx.core import clear_cache
                         clear_cache()
                 prepared_key = None
@@ -74,7 +80,7 @@ def serve_jobs(commands, events, cancel, shutdown, read_ack, embedding):
             except Exception as error:
                 events.put(('error', f'{type(error).__name__}: {error}'))
         elif command == 'warm_speaker':
-            if prepared_key in ('moss', 'moss-mlx'):
+            if prepared_key in (*MOSS_AUDIT_PRESETS, PARALLEL_PRESET):
                 embedding.warm(prepared_device)
         elif command == 'transcribe':
             config, checkpoint = data
@@ -96,6 +102,7 @@ class ResidentService:
         self.target = target
         self.process = None
         self.prepared_key = None
+        self.prepared_device = None
 
     def is_prepared(self, key):
         return self.prepared_key == key and self.process is not None and self.process.is_alive()
@@ -115,7 +122,7 @@ class ResidentService:
         self.commands.put((command, data), timeout=2)
 
     def prewarm_speaker(self):
-        if self.prepared_key not in ('moss', 'moss-mlx') or not self.is_prepared(self.prepared_key):
+        if self.prepared_key not in (*MOSS_AUDIT_PRESETS, PARALLEL_PRESET) or not self.is_prepared(self.prepared_key):
             return
         try:
             self.commands.put_nowait(('warm_speaker', None))
@@ -141,6 +148,7 @@ class ResidentService:
             channel.close()
         self.process = None
         self.prepared_key = None
+        self.prepared_device = None
 
 
 class WarmupWorker(QThread):
@@ -176,6 +184,7 @@ class WarmupWorker(QThread):
                     if self.isInterruptionRequested():
                         break
                     self.service.prepared_key = self.key
+                    self.service.prepared_device = payload.get('device')
                     self.ready.emit(payload)
                     return
                 elif kind == 'error':

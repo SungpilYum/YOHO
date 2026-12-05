@@ -8,6 +8,7 @@ import threading
 from .worker import Worker
 from .workspace import encode_document,decode_document
 from .domain import atomic_write
+from .moss_presets import MOSS_MLX_PRESETS, MOSS_PRESETS
 
 
 def configure_child():
@@ -54,17 +55,26 @@ def transcribe_job(config, events, cancel, checkpoint, *, read_ack=None, report_
                    prepared_device=None, embedding=None):
     from . import engine
     from .runtime import MPSExecutionError
-    from .whisper_backend import WhisperAcceleratorError, release_accelerator
+    from .whisper_backend import WHISPER_PRESETS, WhisperAcceleratorError, release_accelerator
 
     current = config.get('resume')
     checkpoint = Path(checkpoint)
     has_published = False
     whisper_cpu_retry = False
+    last_speaker_log = None
 
     def publish(doc):
-        nonlocal has_published
+        nonlocal has_published, last_speaker_log
         publish_snapshot(checkpoint, doc, events, read_ack)
         has_published = True
+        data = doc.resume_data
+        if data.get('moss_window_log'):
+            marker = len(data['moss_window_log']), len(data.get('moss_boundary_checks', ())), bool(data.get('complete'))
+            if marker != last_speaker_log:
+                from .diagnostics import record_moss_speakers
+
+                record_moss_speakers(data)
+                last_speaker_log = marker
     try:
         if config.get('range_review'):
             from .range_review import retranscribe
@@ -80,7 +90,7 @@ def transcribe_job(config, events, cancel, checkpoint, *, read_ack=None, report_
                     status=lambda v:events.put(('status',v)),progress=lambda v:events.put(('progress',v)),
                     speaker_progress=lambda stage, value: events.put(('speaker_progress', (stage, value))),
                     execution=lambda *value: events.put(('execution', value)),
-                    whisper_device='cpu' if whisper_cpu_retry else prepared_device if config['key'] == 'turbo' else None,
+                    whisper_device='cpu' if whisper_cpu_retry else prepared_device if config['key'] in WHISPER_PRESETS else None,
                     cancel=cancel,partial=publish,**({'resume':current} if current and current.resume_data else {}),
                     embedding=embedding,
                     **{key: config[key] for key in ('memory_policy', 'window_limit', 'speaker_policy') if key in config})
@@ -100,7 +110,7 @@ def transcribe_job(config, events, cancel, checkpoint, *, read_ack=None, report_
                 whisper_cpu_retry = True
                 failed_whisper_device = error.device
             except Exception as exc:
-                if config['key'] == 'moss-mlx' or 'memory_policy' in config and config['key'] == 'moss':
+                if config['key'] in MOSS_MLX_PRESETS or 'memory_policy' in config and config['key'] in MOSS_PRESETS:
                     raise
                 mps_error = isinstance(exc, MPSExecutionError)
                 keep_gpu = os.environ.get('YOHO_SPEAKER_PROVIDER') in ('cuda', 'coreml')

@@ -1,5 +1,6 @@
 """Pinned settings and audio identity for durable native-engine checkpoints."""
 from copy import deepcopy
+from .moss_presets import MOSS_FULL_SPEAKERS, MOSS_MLX_PRESETS, MOSS_PRESETS
 from .workspace import fingerprint
 
 
@@ -7,7 +8,9 @@ def signature(audio,key,language,count,hotwords,*,memory_policy=None,speaker_pol
     from .engine import MODEL_REVISION as whisper
     from .moss import MODEL_REVISION as moss
     from .moss_mlx import MODEL_REVISION as mlx
-    revisions = {'moss': moss, 'moss-mlx': mlx, 'turbo': whisper}
+    from .whisper_backend import WHISPER_PRESETS
+    revisions = {preset: mlx if preset in MOSS_MLX_PRESETS else moss for preset in MOSS_PRESETS}
+    revisions.update({preset: whisper for preset in WHISPER_PRESETS})
     value = {'format':1,'audio_sha256':fingerprint(audio).digest,'engine':key,
         'revision':revisions[key],'language':language or '',
         'speakers':count,'hotwords':hotwords}
@@ -20,12 +23,20 @@ def signature(audio,key,language,count,hotwords,*,memory_policy=None,speaker_pol
 
 def can_continue(data):
     spec = data.get('signature', {})
-    if spec.get('format') != 2 or data.get('complete'):
+    if spec.get('format') != 2:
         return False
-    if spec.get('engine') == 'turbo':
+    if spec.get('engine') in MOSS_PRESETS and data.get('windows'):
+        if data.get('empty_windows') or data.get('format_windows'):
+            return True
+    if data.get('complete'):
+        return False
+    if spec.get('engine') == MOSS_FULL_SPEAKERS and 'full_speaker_turns' in data and data.get('windows'):
         return True
-    # A whole-recording MOSS generation cannot restore its decoder state.
-    return bool(data.get('completed')) and bool(data.get('windows'))
+    from .whisper_backend import WHISPER_PRESETS
+    if spec.get('engine') in WHISPER_PRESETS:
+        return True
+    # MOSS keeps committed windows and reruns the first unfinished window.
+    return spec.get('engine') in MOSS_PRESETS and bool(data.get('windows'))
 
 
 def prepare(doc, signature_value, resume):
@@ -51,11 +62,25 @@ def checkpoint_position(doc):
     windows = data.get('windows') or ()
     coverage = length(completed_ranges(doc)) if windows else 0
     # A saved window is a restart point even when an older draft reached farther.
-    return (bool(data.get('complete')), coverage, int(data.get('speaker_revision', 0)),
+    finished = bool(data.get('complete') and not data.get('empty_windows'))
+    return (int(data.get('row_revision', 0)), finished, coverage,
+            int(data.get('speaker_revision', 0)), int(data.get('window_revision', 0)),
+            bool(data.get('format_windows')),
             data.get('until', 0), len(doc.segments), len(windows))
 
 
 def remap_speaker_evidence(data, id_map):
+    if trace := data.get('moss_speaker_trace'):
+        data['moss_speaker_trace'] = {id_map.get(key, key): value for key, value in trace.items()}
+    if sources := data.get('full_speaker_sources'):
+        data['full_speaker_sources'] = {id_map.get(key, key): value for key, value in sources.items()}
+    if context := data.get('moss_row_context'):
+        data['moss_row_context'] = {id_map.get(key, key): value for key, value in context.items()}
+    parallel = data.get('parallel_speakers')
+    if parallel:
+        parallel['rows'] = {id_map.get(key, key): value for key, value in parallel['rows'].items()}
+    if words := data.get('wpe_words'):
+        data['wpe_words'] = {id_map.get(key, key): value for key, value in words.items()}
     evidence = data.get('speaker_audit', {})
     for window in evidence.get('windows', {}).values():
         for group in window['groups'].values():

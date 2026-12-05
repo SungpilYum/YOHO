@@ -4,7 +4,7 @@ from pathlib import Path
 from string import Template
 
 from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, QTemporaryDir, Qt
-from PySide6.QtGui import QBrush, QColor, QFontDatabase, QIcon, QIntValidator, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import QBrush, QColor, QFontDatabase, QIcon, QIntValidator, QLinearGradient, QPainter, QPainterPath, QPalette, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLineEdit, QToolButton
 
 
@@ -43,11 +43,32 @@ PALETTES = {
     ),
 }
 
+
+def workbench_palette(colors):
+    roles = QPalette.ColorRole
+    palette = QPalette()
+    for role, token in {
+        roles.Window: 'window', roles.Base: 'surface', roles.AlternateBase: 'hover',
+        roles.WindowText: 'text', roles.Text: 'text', roles.ButtonText: 'text', roles.Button: 'surface',
+        roles.Highlight: 'selected', roles.HighlightedText: 'text', roles.PlaceholderText: 'muted',
+        roles.ToolTipBase: 'surface', roles.ToolTipText: 'text', roles.Mid: 'line',
+    }.items():
+        palette.setColor(role, QColor(colors[token]))
+    for role in (roles.WindowText, roles.Text, roles.ButtonText):
+        palette.setColor(QPalette.ColorGroup.Disabled, role, QColor(colors['muted']))
+    return palette
+
+
 STYLES = Template("""
 QWidget {color:$text;font-family:"$family","Malgun Gothic","Apple SD Gothic Neo","Segoe UI";font-size:14px;}
 QMainWindow,QDialog,QWidget#previewShell,QWidget#previewPage,QStackedWidget {background:$window;}
 QFrame#rail {background:$rail;border-right:1px solid $line;}
 QFrame#previewHeader {background:$window;border-bottom:1px solid $line;}
+QToolButton[windowControl="true"] {background:transparent;border:1px solid transparent;border-radius:8px;}
+QToolButton[windowControl="true"]:hover {background:$hover;border-color:$line;}
+QToolButton[windowControl="true"]:pressed {background:$selected;}
+QToolButton[windowControl="true"]:focus {border-color:$focus;}
+QToolButton#windowClose:hover {background:$disabled;}
 QFrame[restyled="true"],QWidget#playbackBar,QFrame#progressBox {background:$surface;border:1px solid $line;border-radius:14px;}
 QFrame#dropCard {background:$surface;border:1px dashed $icon;border-radius:16px;}
 QFrame#dropCard[dragging="true"] {background:$hover;border:2px dashed $focus;}
@@ -77,6 +98,8 @@ QPushButton#primaryButton,QPushButton#previewPrimary {
 QPushButton#primaryButton:hover,QPushButton#previewPrimary:hover,
 QPushButton#primaryButton:pressed,QPushButton#previewPrimary:pressed {background:$pressed;}
 QPushButton#stopButton {background:$hover;border-color:$accent;}
+QPushButton#transcriptionChoice:checked {background:$selected;border-color:$accent;}
+QLabel#resumeModel {background:$surface;border:1px solid $line;border-radius:8px;padding:4px 8px;}
 QPushButton#transcriptionTools {background:transparent;padding-right:24px;}
 QPushButton#transcriptionTools:hover,QPushButton#transcriptionTools:open {background:$hover;}
 QPushButton#transcriptionTools::menu-indicator {
@@ -100,28 +123,30 @@ QPushButton#dropChoose {
 }
 QPushButton#dropChoose:hover {background:$hover;color:$text;}
 QPushButton#dropChoose:focus {border-color:$focus;}
-QComboBox,QSpinBox,QLineEdit,QPlainTextEdit {
+QComboBox,QSpinBox,QDoubleSpinBox,QLineEdit,QPlainTextEdit {
     background:$surface;color:$text;border:1px solid $line;border-radius:11px;padding:6px;
     selection-background-color:$selected;selection-color:$text;
 }
-QComboBox:focus,QSpinBox:focus,QLineEdit:focus,QPlainTextEdit:focus {border-color:$focus;}
+QComboBox:focus,QSpinBox:focus,QDoubleSpinBox:focus,QLineEdit:focus,QPlainTextEdit:focus {border-color:$focus;}
 QComboBox {padding:7px 28px 7px 11px;min-height:20px;font-weight:700;}
-QComboBox:hover,QSpinBox:hover {border-color:$focus;}
+QComboBox:hover,QSpinBox:hover,QDoubleSpinBox:hover {border-color:$focus;}
 QComboBox::drop-down {border:0;width:27px;subcontrol-origin:border;subcontrol-position:center right;}
 QComboBox::down-arrow {image:url("$down");width:12px;height:10px;}
-QSpinBox::up-button,QSpinBox::down-button {border:0;width:20px;}
-QSpinBox::up-arrow {image:url("$up");width:12px;height:10px;}
-QSpinBox::down-arrow {image:url("$down");width:12px;height:10px;}
+QSpinBox::up-button,QSpinBox::down-button,QDoubleSpinBox::up-button,QDoubleSpinBox::down-button {border:0;width:20px;}
+QSpinBox::up-arrow,QDoubleSpinBox::up-arrow {image:url("$up");width:12px;height:10px;}
+QSpinBox::down-arrow,QDoubleSpinBox::down-arrow {image:url("$down");width:12px;height:10px;}
+QAbstractSpinBox QLineEdit {border:0;padding:0;background:transparent;}
 QComboBox QAbstractItemView,QMenu {
     background:$surface;color:$text;border:1px solid $line;selection-background-color:$selected;selection-color:$text;
 }
 QMenu::item {padding:7px 16px;}
 QMenu::separator {height:1px;background:$line;margin:3px 7px;}
+QToolTip {background:$surface;color:$text;border:1px solid $line;padding:5px;}
 QCheckBox {spacing:7px;}
-QCheckBox#speakerAuto {spacing:7px;font-weight:700;padding:0 3px;}
-QCheckBox#speakerAuto::indicator {width:31px;height:18px;image:url("$off");}
-QCheckBox#speakerAuto::indicator:checked {image:url("$on");}
-QCheckBox#speakerAuto::indicator:disabled {image:url("$auto_disabled");}
+QCheckBox#speakerAuto,QCheckBox#speakerColors {spacing:7px;font-weight:700;padding:0 3px;}
+QCheckBox#speakerAuto::indicator,QCheckBox#speakerColors::indicator {width:31px;height:18px;image:url("$off");}
+QCheckBox#speakerAuto::indicator:checked,QCheckBox#speakerColors::indicator:checked {image:url("$on");}
+QCheckBox#speakerAuto::indicator:disabled,QCheckBox#speakerColors::indicator:disabled {image:url("$auto_disabled");}
 QFrame#roundedStepper {background:$surface;border:1px solid $line;border-radius:11px;}
 QFrame#roundedStepper[fixed="false"] {background:$disabled;}
 QFrame#roundedStepper QLineEdit {border:0;padding:0 2px;background:transparent;font-weight:700;}
@@ -178,7 +203,17 @@ def icon(name, colors, highlighted=False):
     painter.translate(1, 1)
     path = QPainterPath()
 
-    if name == "home":
+    if name == 'window-minimize':
+        path.moveTo(5, 12); path.lineTo(17, 12)
+    elif name == 'window-maximize':
+        path.addRect(QRectF(5, 5, 12, 12))
+    elif name == 'window-restore':
+        path.addRect(QRectF(4, 8, 10, 10))
+        path.moveTo(8, 8); path.lineTo(8, 4); path.lineTo(18, 4); path.lineTo(18, 14); path.lineTo(14, 14)
+    elif name == 'window-close':
+        path.moveTo(6, 6); path.lineTo(16, 16)
+        path.moveTo(16, 6); path.lineTo(6, 16)
+    elif name == "home":
         path.moveTo(3, 10); path.lineTo(11, 3); path.lineTo(19, 10)
         path.lineTo(19, 20); path.lineTo(14, 20); path.lineTo(14, 14)
         path.lineTo(8, 14); path.lineTo(8, 20); path.lineTo(3, 20); path.closeSubpath()
@@ -194,6 +229,41 @@ def icon(name, colors, highlighted=False):
         for x, height in enumerate((3, 6, 9, 6)):
             pos = 8 + x * 2.5
             path.moveTo(pos, 13 - height / 2); path.lineTo(pos, 13 + height / 2)
+    elif name == 'precision':
+        path.addEllipse(QRectF(2, 2, 15, 15))
+        path.moveTo(15, 15); path.lineTo(21, 21)
+        for x, height in ((6, 3), (9.5, 7), (13, 4)):
+            path.moveTo(x, 9.5-height/2); path.lineTo(x, 9.5+height/2)
+    elif name == 'fast-wave':
+        for x, height in ((2, 4), (5, 7), (8, 10)):
+            path.moveTo(x, 12-height/2); path.lineTo(x, 12+height/2)
+        path.moveTo(17, 3); path.lineTo(12, 12); path.lineTo(18, 12)
+        path.lineTo(15, 21); path.lineTo(22, 11); path.lineTo(17, 11); path.closeSubpath()
+    elif name in ('row-merge-above', 'row-merge-below', 'row-merge-selected'):
+        up = name == 'row-merge-above'
+        target, source = (6, 17) if up else (17, 6)
+        path.moveTo(3, target); path.lineTo(21, target)
+        if name == 'row-merge-selected':
+            path.moveTo(4, source); path.lineTo(7, 12); path.lineTo(11, target)
+            path.moveTo(12, source); path.lineTo(12, target)
+            path.moveTo(20, source); path.lineTo(17, 12); path.lineTo(13, target)
+        else:
+            path.moveTo(3, source); path.lineTo(9, source)
+            path.moveTo(15, source); path.lineTo(21, source)
+            path.moveTo(12, source); path.lineTo(12, target + (3 if up else -3))
+            path.moveTo(9, target + (6 if up else -6)); path.lineTo(12, target + (3 if up else -3))
+            path.lineTo(15, target + (6 if up else -6))
+    elif name in ('row-insert-above', 'row-insert-below'):
+        plus, line = (7, 17) if name == 'row-insert-above' else (17, 7)
+        path.moveTo(3, line); path.lineTo(21, line)
+        path.moveTo(8, plus); path.lineTo(16, plus)
+        path.moveTo(12, plus - 4); path.lineTo(12, plus + 4)
+    elif name == 'row-split':
+        for y in (7, 17):
+            path.moveTo(3, y); path.lineTo(9, y)
+            path.moveTo(15, y); path.lineTo(21, y)
+        for y in (3, 9, 15):
+            path.moveTo(12, y); path.lineTo(12, y + 3)
     elif name == "settings":
         for y, x in ((5, 7), (11, 15), (17, 10)):
             path.moveTo(3, y); path.lineTo(x - 2, y)
@@ -225,8 +295,9 @@ def icon(name, colors, highlighted=False):
             path.moveTo(pos, 10 - height / 2); path.lineTo(pos, 10 + height / 2)
 
     gradient = QLinearGradient(QPointF(1, 1), QPointF(22, 22))
-    gradient.setColorAt(0, QColor(colors["icon"]))
-    gradient.setColorAt(1, QColor(colors["icon2"]))
+    control = name.startswith('window-')
+    gradient.setColorAt(0, QColor(colors['text' if control else 'icon']))
+    gradient.setColorAt(1, QColor(colors['text' if control else 'icon2']))
     solid = Qt.PenStyle.SolidLine
     rounded = Qt.PenCapStyle.RoundCap
     if highlighted and colors is PALETTES["dark"]:

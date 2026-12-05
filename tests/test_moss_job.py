@@ -3,10 +3,11 @@ from threading import Event
 import numpy as np
 import pytest
 
-from yoho.domain import Segment
-from yoho.moss_job import merge_window, transcribe_moss
+from yoho.domain import Segment, Transcript
+from yoho.moss_job import merge_solo_window, merge_window, transcribe_moss
 from yoho.moss_memory import estimate_window, overlap_length, plan_windows
 from yoho.resume import can_continue
+from yoho.transcription_recovery import WindowOutputError
 
 
 def test_limit_uses_available_memory_and_large_windows():
@@ -57,6 +58,325 @@ def test_fixed_speakers_use_timing_and_keep_the_requested_limit():
     assert [row.speaker for row in rows] == ['A', 'B', '미지정']
     assert [row.speaker for row in merge_window(current[2:], [], 20, 'recording', count=2)] == ['A', 'B', '미지정']
     assert [row.speaker for row in merge_window(current[2:], previous, 20, 'recording', 2, count=2)] == ['미지정'] * 3
+
+
+def test_moss_only_resumes_with_a_full_minute_of_context_and_no_embedding(job_fixture, monkeypatch):
+    from copy import deepcopy
+    from yoho import runtime
+    from yoho.engine import Cancelled, transcribe
+    from yoho.moss_presets import MOSS_ONLY
+    from yoho.revisions import edit
+
+    cancel = Event()
+    audio = np.full(240 * 16000, .04, dtype=np.float32)
+    monkeypatch.setattr(runtime, 'load_audio', lambda _: audio)
+    monkeypatch.setattr('yoho.moss_job.estimate_window', lambda *_: 180)
+    monkeypatch.setattr('yoho.speaker_audit.SpeakerAudit', lambda *_a, **_k: pytest.fail('ER started'))
+    calls, snapshots = [], []
+    draft_text = '[10][S02]첫 화자 대화가 길게 이어집니다[16][43][S01]다른 화자가 이어서 이야기합니다[50]'
+
+    def decode(_model, _tok, _processor, samples, _prompt, _cancel, _limit, draft, *_):
+        assert '禁止省略时间戳' in _prompt
+        calls.append(len(samples) / 16000)
+        if len(calls) == 1:
+            return '[70][S01]첫 화자 대화가 길게 이어집니다[76][103][S02]다른 화자가 이어서 이야기합니다[110]'
+        draft(draft_text)
+        return (draft_text + '[64][S02]첫 사람이 다시 말합니다[72]'
+                '[77][S01]둘째 사람도 계속 말합니다[83]')
+
+    monkeypatch.setattr('yoho.moss_job.decode_torch', decode)
+
+    def interrupt(doc):
+        snapshots.append(deepcopy(doc))
+        if doc.resume_data['completed'] == [0]:
+            cancel.set()
+
+    with pytest.raises(Cancelled):
+        transcribe(job_fixture, key=MOSS_ONLY, num_speakers=2, cancel=cancel, partial=interrupt)
+    saved = snapshots[-1]
+    saved_rows = [row.id for row in saved.segments]
+    edit(saved.segments[-1], 'text', '사용자가 수정한 대화')
+    assert can_continue(saved.resume_data)
+
+    result = transcribe(job_fixture, key=MOSS_ONLY, num_speakers=2, resume=saved,
+                        partial=lambda doc: snapshots.append(deepcopy(doc)))
+    assert calls == [120, 180]
+    assert any(doc.resume_data.get('moss_window_progress') == {'index': 1, 'percent': 27} for doc in snapshots)
+    assert result.resume_data['completed'] == [0, 1] and 'speaker_audit' not in result.resume_data
+    assert [row.speaker for row in result.segments] == ['A', 'B', 'A', 'B']
+    assert [row.id for row in result.segments[:2]] == saved_rows
+    assert result.segments[1].versions['text']['user'] == '사용자가 수정한 대화'
+
+
+def test_moss_only_requests_timestamps_on_the_first_long_pass(job_fixture, monkeypatch):
+    from yoho.engine import transcribe
+    from yoho.moss_presets import MOSS_ONLY
+
+    monkeypatch.setattr('yoho.runtime.load_audio', lambda _: np.full(360 * 16000, .04, dtype=np.float32))
+    monkeypatch.setattr('yoho.moss_job.estimate_window', lambda *_: 400)
+    prompts = []
+
+    def decode(_model, _tok, _processor, samples, prompt, *_):
+        prompts.append(prompt)
+        if '禁止省略时间戳' not in prompt:
+            return '[S01]시간표시가 없는 대화'
+        return f'[0][S01]시간표시가 있는 대화[{len(samples) / 16000}]'
+
+    monkeypatch.setattr('yoho.moss_job.decode_torch', decode)
+    result = transcribe(job_fixture, key=MOSS_ONLY, num_speakers=2)
+    assert len(prompts) == 1 and '禁止省略时间戳' in prompts[0]
+    assert result.resume_data['windows'] == [[0, 360]] and result.resume_data['completed'] == [0]
+    assert result.resume_data.get('window_revision', 0) == 0 and result.resume_data['complete']
+    assert result.segments[-1].end == 360
+
+
+def test_moss_only_does_not_duplicate_a_turn_split_into_two_rows():
+    first = Segment(64, 69, '첫 문장입니다 이어지는 두 번째 문장입니다', 'A')
+    second = Segment(72, 75, '두 번째 화자의 발화입니다', 'B')
+    parts = [Segment(64, 66, '첫 문장입니다', 'S02'),
+             Segment(66.2, 69, '이어지는 두 번째 문장입니다', 'S02'),
+             Segment(72, 75, second.text, 'S01'),
+             Segment(82, 86, '앞에서 말하던 사람이 계속합니다', 'S02')]
+    _, added = merge_solo_window(parts, [first, second], 80, 20, 140, 'recording', 2, {})
+    assert [(row.text, row.speaker) for row in added] == [(parts[-1].text, 'A')]
+
+
+def test_moss_only_keeps_manual_removals_when_resumed_overlap_repeats_them():
+    anchor = Segment(45, 50, '계속 이어지는 대화입니다', 'A')
+    parts = [Segment(36, 40, '삭제했던 대사입니다', 'S01'),
+             Segment(45, 50, anchor.text, 'S01'),
+             Segment(62, 65, '새로운 대사입니다', 'S01')]
+    _, added = merge_solo_window(parts, [anchor], 60, 5, 115, 'recording', 1, {}, [(35, 42)])
+    assert [(row.start, row.speaker) for row in added] == [(62, 'A')]
+
+
+def test_moss_recovery_backtracks_60_seconds_and_prevents_a_chain_of_unassigned_speakers(monkeypatch):
+    from yoho.moss_recovery import repair_window
+
+    samples = np.arange(360 * 16000, dtype=np.float32) / 16000
+    monkeypatch.setattr('faster_whisper.vad.get_speech_timestamps',
+                        lambda audio, *_: [{'start': 0, 'end': len(audio)}])
+    doc = Transcript('sample.wav', [Segment(60, 90, '첫 화자의 겹치는 기준 대사', 'A'),
+                                    Segment(90, 120, '둘째 화자의 겹치는 기준 대사', 'B')])
+    partial_rows = [Segment(60, 90, doc.segments[0].text, 'S01'),
+                    Segment(90, 120, doc.segments[1].text, 'S02'),
+                    Segment(120, 155, '첫 화자의 정상적으로 전사된 대사', 'S01')]
+    calls = []
+
+    def decode(audio):
+        calls.append((round(float(audio[0])), len(audio) / 16000))
+        if len(calls) == 1:
+            return ('[0][S02]둘째 화자의 겹치는 기준 대사[25]'
+                    '[25][S01]첫 화자의 정상적으로 전사된 대사[60]'
+                    '[60][S02]빠졌던 둘째 화자의 대사입니다[98]')
+        return ('[0][S01]첫 화자의 정상적으로 전사된 대사[22]'
+                '[22][S02]빠졌던 둘째 화자의 대사입니다[60]'
+                '[60][S01]빠졌던 첫 화자의 대사입니다[107]')
+
+    _, rows = repair_window(doc, samples, partial_rows, 120, 60, 240, 'recording', 2,
+                            decode, Event(), lambda _: None, 'cuda')
+    assert calls == [(95, 145), (133, 107)]
+    assert [(row.start, row.speaker) for row in rows] == [(120, 'A'), (155, 'B'), (193, 'A')]
+    assert doc.resume_data['moss_speaker_trace'][rows[1].id]['raw'] == 'S02'
+    assert doc.resume_data['moss_speaker_trace'][rows[1].id]['linked'] == 'B'
+    assert doc.resume_data['moss_window_log'][0]['retries'][0]['reason'] == 'missing_dialogue'
+    assert not doc.resume_data.get('moss_unresolved_gaps')
+
+    doc.segments.extend(rows)
+    following = [Segment(180, 193, rows[1].text, 'S01'), Segment(193, 240, rows[2].text, 'S02'),
+                 Segment(240, 300, '다음 구간의 둘째 화자', 'S01'),
+                 Segment(300, 360, '다음 구간의 첫 화자', 'S02')]
+    _, rows = repair_window(doc, samples, following, 240, 180, 360, 'recording', 2,
+                            lambda _: pytest.fail('anchored window should not need recovery'),
+                            Event(), lambda _: None, 'cuda')
+    assert [(row.start, row.speaker) for row in rows] == [(240, 'B'), (300, 'A')]
+
+
+def test_moss_speaker_only_recovery_uses_the_replayed_ids_without_overwriting_dialogue(monkeypatch):
+    from yoho.moss_recovery import repair_window
+
+    monkeypatch.setattr('faster_whisper.vad.get_speech_timestamps', lambda *_: [])
+    samples = np.zeros(120 * 16000, dtype=np.float32)
+    doc = Transcript('sample.wav', [Segment(0, 30, '이게 첫 화자의 기준 대사입니다', 'A'),
+                                    Segment(30, 60, '이게 둘째 화자의 기준 대사입니다', 'B')])
+    primary = [Segment(60, 80, '첫 번째 원래 대사', 'S01'),
+               Segment(80, 100, '두 번째 원래 대사', 'S02'),
+               Segment(100, 120, '세 번째 원래 대사', 'S01')]
+
+    def replay(audio):
+        assert len(audio) / 16000 == 120
+        return ('[0][S02]이게 첫 화자의 기준 대사입니다[30]'
+                '[30][S01]이게 둘째 화자의 기준 대사입니다[60]'
+                '[60][S02]재전사에서 달라진 첫 대사[80]'
+                '[80][S01]재전사에서 달라진 둘째 대사[100]'
+                '[100][S02]재전사에서 달라진 셋째 대사[120]')
+
+    _, rows = repair_window(doc, samples, primary, 60, 0, 120, 'recording', None,
+                            replay, Event(), lambda _: None, 'cuda')
+    assert [(row.text, row.speaker) for row in rows] == list(zip((row.text for row in primary), 'ABA'))
+    trace = doc.resume_data['moss_speaker_trace']
+    assert [(trace[row.id]['raw'], trace[row.id]['linked']) for row in rows] == [
+        ('S01', 'A'), ('S02', 'B'), ('S01', 'A')]
+    repair = doc.resume_data['moss_window_log'][0]['retries'][0]
+    assert repair['reason'] == 'speaker_link' and repair['linked_rows'] == 3
+
+
+def test_moss_retries_the_same_gap_when_the_first_replay_only_transcribes_context(monkeypatch):
+    from yoho.moss_recovery import repair_window
+
+    monkeypatch.setattr('faster_whisper.vad.get_speech_timestamps',
+                        lambda audio, *_: [{'start': 0, 'end': len(audio)}])
+    samples = np.arange(240 * 16000, dtype=np.float32) / 16000
+    doc = Transcript('sample.wav', [Segment(62, 120, '지금까지 저장된 대화입니다', 'A')])
+    calls = []
+
+    def decode(audio):
+        calls.append((round(float(audio[0])), len(audio) / 16000))
+        if len(calls) == 1:
+            return '[2][S02]지금까지 저장된 대화입니다[60]'
+        return '[0][S01]지금까지 저장된 대화입니다[48][48][S01]복구된 대화입니다[168]'
+
+    _, rows = repair_window(doc, samples, [], 120, 60, 240, 'recording', None,
+                            decode, Event(), lambda _: None, 'cuda')
+    assert calls == [(60, 180), (72, 168)]
+    assert [(row.start, row.end, row.speaker) for row in rows] == [(120, 240, 'A')]
+    assert not doc.resume_data.get('moss_unresolved_gaps')
+
+
+def test_moss_resume_repairs_a_legacy_checkpoint_tail_before_decoding_the_next_window(monkeypatch):
+    from yoho.moss_job import transcribe_windows
+    from yoho.review_warnings import TAIL
+
+    monkeypatch.setattr('faster_whisper.vad.get_speech_timestamps',
+                        lambda audio, *_: [{'start': 0, 'end': len(audio)}])
+    samples = np.arange(180 * 16000, dtype=np.float32) / 16000
+    saved = Segment(0, 60, '앞에 저장된 첫 화자의 대화', 'A', review_warnings={'text': TAIL})
+    doc = Transcript('sample.wav', [saved], resume_data={'signature': {'audio_sha256': 'recording'},
+                     'completed': [0], 'until': 120, 'duration': 180})
+    calls = []
+
+    def decode(audio, *_):
+        calls.append(round(float(audio[0])))
+        if len(calls) == 1:
+            return '[0][S02]앞에 저장된 첫 화자의 대화[60][60][S02]예전 작업에서 빠진 대사입니다[120]'
+        return '[0][S01]예전 작업에서 빠진 대사입니다[60][60][S01]다음 구간의 대사입니다[120]'
+
+    result = transcribe_windows(doc, samples, [[0, 120], [120, 180]], decode, None,
+                                'ko', None, None, None, '', 'cuda',
+                                lambda _: None, lambda _: None, Event(), lambda _: None)
+    assert calls == [0, 60]
+    assert [(row.start, row.speaker) for row in result.segments] == [(0, 'A'), (60, 'A'), (120, 'A')]
+    assert result.segments[0].id == saved.id and 'text' not in result.segments[0].review_warnings
+
+
+def test_moss_wide_bridge_repairs_a_propagated_group_and_keeps_user_edits():
+    from yoho.moss_job import transcribe_windows
+    from yoho.review_warnings import mark_speaker
+    from yoho.revisions import edit
+
+    first, second = '확인 · 431.9/A', '확인 · 431.9/B'
+    rows = [Segment(506, 510, '기존 첫 번째 화자 기준입니다', 'A'),
+            Segment(522, 526, '기존 첫 번째 화자가 다시 말합니다', 'A'),
+            Segment(550, 554, '기존 둘째 화자의 기준 대화입니다', 'B'),
+            Segment(580, 584, '기존 둘째 화자의 이어지는 대화입니다', 'B'),
+            Segment(609, 613, '첫 번째 확인 그룹의 대화입니다', first),
+            Segment(618, 622, '첫 번째 그룹에서 이어갑니다', first),
+            Segment(742, 746, '두 번째 확인 그룹의 대화입니다', second),
+            Segment(750, 754, '두 번째 그룹에서 이어갑니다', second),
+            Segment(950, 954, '이전 구간에서 이어받은 화자입니다', second),
+            Segment(1200, 1204, '나중까지 이어진 발화입니다', second)]
+    for row in rows:
+        mark_speaker(row, row.speaker)
+    edited = rows[-1]
+    edit(edited, 'speaker', '직접 붙인 화자')
+    edit(edited, 'text', '직접 작성한 대사')
+    timestamp_snapshot = [(r.id, r.start, r.end, r.text) for r in rows]
+    trace = {row.id: {'raw': 'S02', 'linked': second} for row in rows[6:]}
+    doc = Transcript('sample.wav', rows, resume_data={'signature': {'audio_sha256': 'test'}, 'duration': 1300,
+                     'completed': [0, 1, 2], 'moss_speaker_trace': trace})
+    windows = [[0, 431.859], [431.859, 863.718], [863.718, 1300]]
+    samples = np.broadcast_to(np.array(1, dtype=np.float32), (1300 * 16000,))
+    calls = []
+
+    def decode(audio, *_):
+        calls.append(len(audio) / 16000)
+        return ''.join(f'[{r.start - 505}][{raw}]{r.text}[{r.end - 505}]' for r, raw in
+                       zip(rows, ('S02', 'S02', 'S01', 'S01', 'S02', 'S02', 'S02', 'S02')))
+
+    def run():
+        return transcribe_windows(doc, samples, windows, decode, None, 'ko', 2, None, 'hint', '', 'cuda',
+                                  lambda _: None, lambda _: None, Event(), lambda _: None, bridge_capacity=450)
+
+    output = run()
+    assert calls == [355]
+    assert output.resume_data['moss_boundary_checks'][0]['linked_rows'] == {first: 2, second: 4}
+    assert [row.speaker for row in rows] == ['A', 'A', 'B', 'B', 'A', 'A', 'A', 'A', 'A', '직접 붙인 화자']
+    assert edited.versions['speaker']['ai'] == 'A'
+    assert all(entry == {'raw': 'S02', 'linked': 'A'} for entry in trace.values())
+    assert [(r.id, r.start, r.end, r.text) for r in rows] == timestamp_snapshot
+    assert all('speaker' not in row.review_warnings for row in rows)
+    run()
+    assert calls == [355]
+
+
+def test_moss_wide_bridge_keeps_a_group_when_the_replay_merges_confirmed_speakers():
+    from dataclasses import replace
+    from yoho.moss_speaker_recovery import compare_speakers
+
+    group = '확인 · 60.0/A'
+    reference = [Segment(i * 6, i * 6 + 5, f'이 문장은 번호 {i}의 비교 대사입니다', label)
+                 for i, label in enumerate(('A', 'A', 'B', 'B', group, group))]
+    aliases, matches = compare_speakers([replace(row, speaker='S01') for row in reference], reference, [group])
+    assert not aliases
+    assert all(matches[label]['S01']['rows'] == 2 for label in ('A', 'B', group))
+
+
+def test_full_speaker_preset_reuses_timeline_and_connects_swapped_labels(job_fixture, monkeypatch):
+    from concurrent.futures import Future
+    from copy import deepcopy
+    from yoho.diarization import Turn
+    from yoho.engine import Cancelled, transcribe
+    from yoho.moss_presets import MOSS_FULL_SPEAKERS
+
+    cancel = Event()
+    submissions, decodes, saves = [], [], []
+    monkeypatch.setattr('faster_whisper.vad.get_speech_timestamps', lambda *_: [])
+    monkeypatch.setattr('yoho.speaker_audit.SpeakerAudit', lambda *_a, **_k: pytest.fail('representative-only audit started'))
+
+    class FinishedTask(Future):
+        @property
+        def future(self):
+            return self
+
+    def submit(session, samples, count):
+        submissions.append((len(samples) // 16000, count, session.provider))
+        task = FinishedTask()
+        task.set_result([Turn(1, 4, 'A'), Turn(6, 9, 'B'), Turn(26, 29, 'A'), Turn(31, 34, 'B'), Turn(51, 54, 'B')])
+        return task
+
+    def decode(_model, _tokenizer, _processor, samples, *_):
+        decodes.append(len(samples) // 16000)
+        if len(decodes) == 1:
+            return '[1][S01]처음에 말하는 화자[4][6][S02]두 번째 화자 대화[9]'
+        return '[1][S02]처음 화자가 다시 말합니다[4][6][S01]두 번째 화자도 다시 말합니다[9]'
+
+    def interrupt(doc):
+        saves.append(deepcopy(doc))
+        if doc.resume_data['completed'] == [0]:
+            cancel.set()
+
+    monkeypatch.setattr('yoho.speaker_process.SpeakerSession.submit', submit)
+    monkeypatch.setattr('yoho.moss_job.decode_torch', decode)
+    with pytest.raises(Cancelled):
+        transcribe(job_fixture, key=MOSS_FULL_SPEAKERS, num_speakers=2, cancel=cancel, partial=interrupt)
+    saved = saves[-1]
+    assert saved.resume_data['full_speaker_turns'] and can_continue(saved.resume_data)
+    assert 'speaker_audit' not in saved.resume_data
+    result = transcribe(job_fixture, key=MOSS_FULL_SPEAKERS, num_speakers=2, resume=saved)
+    assert submissions == [(64, 2, 'cpu')]
+    assert decodes == [25, 25, 14]
+    assert [row.speaker for row in result.segments[:4]] == ['A', 'B', 'A', 'B']
+    assert [row.id for row in result.segments[:2]] == [row.id for row in saved.segments]
 
 
 @pytest.fixture
@@ -151,17 +471,86 @@ def test_single_moss_pass_keeps_suspicious_text_and_skips_speaker_audit(job_fixt
     assert '영어' in warning and '끝부분' in warning
 
 
-def test_empty_moss_output_is_reported_without_a_second_pass(job_fixture, monkeypatch):
+def test_missing_timestamps_retry_preserves_whole_recording(job_fixture, monkeypatch):
     calls = []
 
-    def decode(*_):
-        calls.append(True)
-        return ''
+    def decode(_model, _tok, _processor, _samples, prompt, *_):
+        calls.append(prompt)
+        return '[S01]한국어 대사' if len(calls) == 1 else '[0][S01]한국어 대사[63]'
 
     monkeypatch.setattr('yoho.moss_job.decode_torch', decode)
     doc = transcribe_moss(job_fixture, 'ko', 2, '', lambda _: None, lambda _: None, Event(),
                           lambda _: None, None, lambda *_: None, lambda *_: None, 'moss', 'stable')
-    assert len(calls) == 1 and not doc.segments and doc.resume_data['empty_windows'] == [0]
+    assert len(calls) == 2 and '禁止省略时间戳' in calls[-1]
+    assert [row.text for row in doc.segments] == ['한국어 대사']
+    assert doc.resume_data['completed'] == [0] and 'speaker_audit' not in doc.resume_data
+
+
+def test_missing_timestamps_in_long_window_retries_only_smaller_pieces(job_fixture, monkeypatch):
+    from yoho import moss_job, runtime
+
+    monkeypatch.setattr(runtime, 'load_audio', lambda _: np.full(360*16000, .04, dtype=np.float32))
+    monkeypatch.setattr(moss_job, 'estimate_window', lambda *_: 500)
+    lengths = []
+
+    def decode(_model, _tok, _processor, samples, prompt, *_):
+        seconds = len(samples)/16000
+        lengths.append(seconds)
+        if seconds > 120:
+            return '[S01]시간표시 없는 대사'
+        assert '禁止省略时间戳' in prompt
+        return f'[0][S01]시간표시 있는 대사[{seconds}]'
+
+    monkeypatch.setattr(moss_job, 'decode_torch', decode)
+    doc = transcribe_moss(job_fixture, 'ko', 2, '', lambda _: None, lambda _: None, Event(),
+                          lambda _: None, None, lambda *_: None, lambda *_: None, 'moss', 'stable')
+    assert lengths == [360, 90, 112.5, 112.5, 112.5]
+    assert doc.resume_data['complete'] and doc.resume_data['completed'] == [0, 1, 2, 3]
+    assert len(doc.segments) == 4
+
+
+def test_resume_retries_legacy_empty_window_without_reprocessing_later_saved_rows(job_fixture, monkeypatch):
+    from yoho.resume import signature
+
+    existing = Segment(34, 62, '이미 저장한 대화', 'A', text_edited=True)
+    settings = signature(job_fixture, 'moss', 'ko', 2, '', memory_policy='stable')
+    doc = Transcript(str(job_fixture), [existing], resume_data={
+        'signature': settings, 'windows': [[0, 32], [32, 64]], 'completed': [0, 1],
+        'empty_windows': [0], 'until': 64, 'complete': True})
+    assert can_continue(doc.resume_data)
+    calls = []
+
+    def decode(_model, _tok, _processor, samples, prompt, *_):
+        calls.append(len(samples)/16000)
+        assert '禁止省略时间戳' in prompt
+        return '[0][S01]복원된 대화[32]'
+
+    monkeypatch.setattr('yoho.moss_job.decode_torch', decode)
+    result = transcribe_moss(job_fixture, 'ko', 2, '', lambda _: None, lambda _: None, Event(),
+                             lambda _: None, doc, lambda *_: None, lambda *_: None, 'moss', 'stable')
+    assert calls == [32] and result.resume_data['completed'] == [0, 1]
+    assert result.segments[1].id == existing.id and result.segments[1].text == existing.text
+    assert not result.resume_data['empty_windows']
+
+
+def test_persistently_invalid_window_stays_resumable_without_claiming_completion(job_fixture, monkeypatch):
+    from copy import deepcopy
+    from yoho import runtime
+
+    monkeypatch.setattr(runtime, 'load_audio', lambda _: np.full(20*16000, .04, dtype=np.float32))
+    calls, saves = [], []
+
+    def decode(*_):
+        calls.append(True)
+        return '[S01]시간표시 없는 대사'
+
+    monkeypatch.setattr('yoho.moss_job.decode_torch', decode)
+    with pytest.raises(WindowOutputError, match='00:00:00–00:00:20'):
+        transcribe_moss(job_fixture, 'ko', 2, '', lambda _: None, lambda _: None, Event(),
+                        lambda doc: saves.append(deepcopy(doc)), None, lambda *_: None, lambda *_: None, 'moss', 'stable')
+    latest = saves[-1]
+    assert len(calls) == 2 and not latest.resume_data['completed'] and not latest.resume_data.get('complete')
+    assert latest.resume_data['empty_windows'] == [0] and can_continue(latest.resume_data)
 
 
 def test_completed_checkpoint_beats_farther_draft_and_keeps_user_corrections(tmp_path):
