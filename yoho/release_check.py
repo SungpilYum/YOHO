@@ -14,6 +14,7 @@ def exercise(audio, report):
     from yoho.app import MainWindow
     from yoho.domain import Transcript
     from yoho.preferences import Preferences
+    from yoho.progress import completed_window_indices
     from yoho.workspace import fingerprint
     from yoho.transcription_process import TranscriptionWorker
     from yoho.workbench import Workbench
@@ -81,8 +82,16 @@ def exercise(audio, report):
     assert w.resume_strip.heading.text() == '녹음 준비 중'
     assert w.resume_strip.details_panel.isHidden()
     w.resume_strip.details_toggle.click()
-    assert w.resume_strip.details_panel.windows.text() == (
-        f'전체 {total}구간 중 {len(before)}구간 완료 · {len(before) + 1}번 구간 처리 중')
+    completed = completed_window_indices(w.doc.resume_data)
+    next_window = next(index + 1 for index in range(total) if index not in completed)
+    caption = w.resume_strip.details_panel.windows.text()
+    prefix = f'구간 {next_window}/{total} · 현재 구간 '
+    percent = caption.removeprefix(prefix).removesuffix('%')
+    if not (caption.startswith(prefix) and caption.endswith('%') and percent.isdecimal() and 0 <= int(percent) <= 100):
+        w.cancel_work()
+        wait(app, lambda: w.worker is None, timeout=30)
+        shell.close()
+        raise AssertionError(f'Expected numeric progress for resumed window {next_window}/{total}, got {caption!r}')
     w.resume_strip.details_toggle.click()
     w.begin_correction(edited_id, 3, play=False)
     active_editor = w.table.itemDelegate().active_editor
