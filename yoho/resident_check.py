@@ -40,6 +40,7 @@ def run(audio, root, report):
         started = time.monotonic()
         splash = StartupDialog(service, key, theme=preferences.theme)
         assert not splash.logo.pixmap().isNull()
+        assert splash.detail.text() == 'AI가 받아 적을 준비 중…' and not splash.detail.isHidden()
         assert splash.exec() == QDialog.DialogCode.Accepted, splash.detail.text()
         startup_time = time.monotonic() - started
         device = os.environ.get('YOHO_RESIDENT_EXPECT_DEVICE', 'cuda')

@@ -1,6 +1,7 @@
 from queue import Queue
 from types import SimpleNamespace
 
+import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtTest import QTest
@@ -12,18 +13,20 @@ from yoho.workbench import Workbench
 from yoho.workspace_check import wait
 
 
-def test_launch_artwork_and_model_switch_have_distinct_window_frames():
+@pytest.mark.parametrize('theme', ('light', 'dark'))
+def test_launch_artwork_and_model_switch_have_distinct_window_frames(theme):
     app = QApplication.instance() or QApplication([])
     messages = Queue()
     service = SimpleNamespace(events=messages, send=lambda *_: None, close=lambda **_: None,
                               process=SimpleNamespace(is_alive=lambda: True))
-    splash = StartupDialog(service, 'moss', theme='dark')
+    splash = StartupDialog(service, 'moss', theme=theme)
     splash.show()
     try:
         assert splash.windowFlags() & Qt.WindowType.FramelessWindowHint
         assert not splash.logo.pixmap().isNull()
         assert splash.bar.maximum() == 0
-        assert splash.detail.isHidden() and splash.exit_button.isHidden()
+        assert splash.detail.isVisible() and splash.detail.text() == 'AI가 받아 적을 준비 중…'
+        assert splash.stage_label.isHidden() and splash.exit_button.isHidden()
         messages.put(('stage', (60, '모델을 읽는 중', 'cpu')))
         wait(app, lambda: splash.bar.value() == 60)
         messages.put(('ready', {'device': 'cpu'}))

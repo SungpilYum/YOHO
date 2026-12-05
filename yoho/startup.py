@@ -47,8 +47,8 @@ class StartupDialog(QDialog):
         if not logo.isNull():
             self.logo.setPixmap(logo)
         layout.addWidget(self.logo, alignment=Qt.AlignmentFlag.AlignHCenter)
-        self.detail = QLabel(f'{self.model} 준비 중' if self.switching else '들을 준비를 하고 있어요')
-        self.detail.setStyleSheet("font-size:17px;font-weight:700;")
+        self.detail = QLabel(f'{self.model} 준비 중' if self.switching else 'AI가 받아 적을 준비 중…')
+        self.detail.setStyleSheet(f"font-size:{17 if self.switching else 14}px;font-weight:700;")
         self.detail.setWordWrap(True)
         self.stage_label = QLabel('모델 파일을 확인하는 중…')
         self.stage_label.setWordWrap(True)
@@ -67,9 +67,9 @@ class StartupDialog(QDialog):
             picture.setPixmap(artwork(theme).scaled(280, 184, Qt.AspectRatioMode.KeepAspectRatio,
                                                    Qt.TransformationMode.SmoothTransformation))
             layout.addWidget(picture, alignment=Qt.AlignmentFlag.AlignHCenter)
-            self.detail.hide()
             self.stage_label.hide()
             self.percent.hide()
+            self.detail.setAlignment(Qt.AlignmentFlag.AlignCenter)
             layout.addWidget(self.detail)
             layout.addWidget(self.stage_label)
         self.bar = QProgressBar()
@@ -123,7 +123,8 @@ class StartupDialog(QDialog):
     def preparation_done(self, info):
         self.prepared = info
         if not self.closing:
-            self.detail.setText('모델 준비 완료' if self.switching else '들을 준비가 됐어요!')
+            if self.switching:
+                self.detail.setText('모델 준비 완료')
             self.update_stage(100, '전사 준비 완료')
             self.progress_animation.stop()
             self.bar.setValue(100)
