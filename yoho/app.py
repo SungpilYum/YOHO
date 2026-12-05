@@ -1666,6 +1666,9 @@ def main(*, light=False):
     if not light and len(sys.argv) == 5 and sys.argv[1] == '--resident-smoke':
         from .resident_check import run
         sys.exit(run(*(Path(arg) for arg in sys.argv[2:])))
+    if not light and len(sys.argv) == 4 and sys.argv[1] == '--model-switch-smoke':
+        from .resident_check import run_model_switch
+        sys.exit(run_model_switch(*(Path(arg) for arg in sys.argv[2:])))
     if light and len(sys.argv) == 5 and sys.argv[1] == '--light-smoke':
         from .light_check import run
         sys.exit(run(*(Path(arg) for arg in sys.argv[2:])))

@@ -5,18 +5,65 @@ import os
 import time
 import traceback
 
+from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QFontInfo
 from PySide6.QtWidgets import QApplication, QDialog
 
 from .moss_presets import MOSS_FULL_SPEAKERS
-from .preferences import DEVELOPER_ENGINES, Preferences
+from .preferences import DEVELOPER_ENGINES, Preferences, default_engine
 from .resident import ResidentService
-from .startup import StartupDialog
+from .startup import StartupDialog, ensure_model
 from .theme import apply_theme
 from .workbench import Workbench
 from .workbench_theme import FONT_FAMILY, register_fonts
 from .workspace_check import wait
 from .whisper_backend import WPE_PRESET
+
+
+def run_model_switch(root, report):
+    app = QApplication([])
+    service = ResidentService()
+    preferences = Preferences()
+    shell = Workbench(preferences=preferences, workspace_root=root, preview=True)
+    shell.show()
+    shown = []
+
+    class ObserveSwitches(QObject):
+        def eventFilter(self, widget, event):
+            if event.type() == QEvent.Type.Show and isinstance(widget, StartupDialog):
+                shown.append({'model':widget.worker.key, 'caption':widget.detail.text(),
+                              'frameless':bool(widget.windowFlags() & Qt.WindowType.FramelessWindowHint),
+                              'model_label':widget.target_label.text()})
+                widget.worker.error.connect(widget.reject)
+            return False
+
+    observer = ObserveSwitches()
+    app.installEventFilter(observer)
+    result = {'ok': False}
+    try:
+        moss = default_engine()
+        devices = []
+        pid = None
+        for key in (moss, WPE_PRESET, moss):
+            assert ensure_model(shell, service, key, preferences.theme), key
+            assert service.is_prepared(key), key
+            pid = service.process.pid if pid is None else pid
+            assert service.process.pid == pid
+            devices.append(service.prepared_device)
+        assert ensure_model(shell, service, moss, preferences.theme)
+        assert [entry['model'] for entry in shown] == [moss, WPE_PRESET, moss]
+        for entry in shown:
+            assert entry['frameless'] and entry['model_label'].endswith('불러오는 중')
+            assert entry['caption'] == '잠깐만요, AI가 새 모델을 깨우고 있어요.'
+        result.update(ok=True, model_switch_prepared=True, confirmed_devices=devices, dialogs=shown)
+    except Exception:
+        result['error'] = traceback.format_exc()
+    finally:
+        app.removeEventFilter(observer)
+        service.close(force=True)
+        shell.close()
+    report.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
+    return 0 if result['ok'] else 1
 
 
 def run(audio, root, report):
@@ -234,9 +281,8 @@ def run(audio, root, report):
         details.close()
         switched = False
         if os.environ.get('YOHO_RESIDENT_CHECK_SWITCH') == '1':
-            from .startup import ensure_model
-            assert ensure_model(shell, service, 'turbo', preferences.theme)
-            assert service.is_prepared('turbo') and service.process.pid == pid
+            assert ensure_model(shell, service, WPE_PRESET, preferences.theme)
+            assert service.is_prepared(WPE_PRESET) and service.process.pid == pid
             assert ensure_model(shell, service, key, preferences.theme)
             assert service.is_prepared(key) and service.process.pid == pid
             assert window.doc.segments[0].text == 'Full에서 교정한 내용'

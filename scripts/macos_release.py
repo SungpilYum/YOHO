@@ -133,6 +133,10 @@ def verify(image):
             editor_window = json.loads(chrome.read_text(encoding='utf-8'))
             assert editor_window['ok'] and editor_window['frameless_maximize_restore']
             assert editor_window['live_speaker_controls_right']
+            model_switch = reports / 'model-switch.json'
+            run([executable, '--model-switch-smoke', Path(folder) / 'model-switch-work', model_switch],
+                env={**env, 'YOHO_DEVICE':'auto'}, timeout=300)
+            assert json.loads(model_switch.read_text(encoding='utf-8'))['model_switch_prepared']
             env.update(YOHO_DEVICE='auto', YOHO_RESIDENT_ENGINE='moss-mlx',
                        YOHO_RESIDENT_EXPECT_DEVICE='mlx', YOHO_RESIDENT_CHECK_SWITCH='1')
             report = reports / 'resident-mlx.json'
