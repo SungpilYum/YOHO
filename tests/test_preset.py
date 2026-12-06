@@ -30,7 +30,7 @@ def test_default_preset_reaches_the_transcription_call(tmp_path,monkeypatch):
     assert received[0]['num_speakers']==2 and received[0]['speaker_policy']=='hint'
     assert received[0]['key']==settings.value().engine
     assert received[0]['expressions'] is False and received[0]['language']=='ko'
-    assert settings.value().memory_policy == 'stable'
+    assert settings.value().memory_policy == received[0]['memory_policy'] == 'maximum'
     settings.close(); w.dirty=False; w.close()
 
 
