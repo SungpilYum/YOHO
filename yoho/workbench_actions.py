@@ -170,7 +170,11 @@ class LibraryActions:
         if path is None:
             return
         rows = isinstance(change, RowEdit)
-        title = "축어록 행 편집" if rows else ("축어록 확인" if change[2][:3] == change[3][:3] else "축어록 셀 편집")
+        title = "축어록 행 편집"
+        if not rows:
+            before, after = change[2:4]
+            edited = any(value[:3] != after[column][:3] for column, value in before.items())
+            title = "축어록 셀 편집" if edited else "축어록 확인"
         try:
             self.catalog.append_history({"title": title, "work": path.stem,
                                          "rows" if rows else "cell": asdict(change) if rows else change})

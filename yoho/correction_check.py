@@ -82,6 +82,8 @@ def reading_exercise(window):
 
 
 def exercise(window, audio, report):
+    from .review_warnings import visible_warning
+
     app=QApplication.instance()
     original=window.doc
     window.table.itemDelegate().close_active()
@@ -108,9 +110,18 @@ def exercise(window, audio, report):
         pump()
         window.table.cellDoubleClicked.emit(0,3)
         wait(lambda:editor() is not None and 100<=window.player.position()<2000)
+        first = window.doc.segments[0]
+        first.review_warnings['speaker'] = '화자 확인'
         editor().setText('키보드로 교정한 내용')
+        key(Qt.Key.Key_2, Qt.KeyboardModifier.ControlModifier)
+        assert window.table.itemDelegate().pending_speaker(first.id) == 'B' and first.speaker == 'A'
         key(Qt.Key.Key_Return)
         wait(lambda:window.table.currentRow()==1 and 2100<=window.player.position()<4000)
+        assert first.speaker == 'B' and not visible_warning(first, 2)
+        key(Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        assert first.speaker == 'A' and first.text == '첫 발화' and visible_warning(first, 2)
+        key(Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier)
+        assert first.speaker == 'B' and first.text == '키보드로 교정한 내용' and not visible_warning(first, 2)
         position=window.player.position()
         key(Qt.Key.Key_Tab)
         assert editor().column==4 and window.player.position()>=position
@@ -133,7 +144,8 @@ def exercise(window, audio, report):
         assert Transcript.load(project)==window.doc
         assert json.loads(project.read_text(encoding='utf-8'))['version']==5
         return {'double_click_audio':True,'enter_next_audio':True,'shift_enter_previous_audio':True,
-            'tab_columns':True,'speaker_edit':True,'edited_markers':True,'project_version':5}
+            'tab_columns':True,'speaker_edit':True,'dialogue_speaker_shortcut_undo':True,
+            'edited_markers':True,'project_version':5}
     finally:
         window.table.itemDelegate().close_active()
         window.player.stop()

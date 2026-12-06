@@ -444,12 +444,55 @@ def test_oom_resplits_with_only_moss_and_committable_windows(job_fixture, monkey
     monkeypatch.setattr(moss_job, 'decode_torch', decode)
     doc = transcribe_moss(job_fixture, 'ko', 2, '', lambda _: None, lambda _: None, Event(),
                          capture, None, lambda *_: None, lambda *_: None, 'moss', 'stable')
-    assert lengths == [64, 32, 16, 20, 40]
-    assert replanned == {2: True, 3: True}
-    assert doc.resume_data['complete'] and doc.resume_data['completed'] == [0, 1, 2]
+    assert lengths == [64, 54, 45, 23.75]
+    assert replanned == {2: True}
+    assert doc.resume_data['moss_input_limit'] == 45
+    assert doc.resume_data['complete'] and doc.resume_data['completed'] == [0, 1]
     assert ([0], True) in snapshots and len({part.id for part in doc.segments}) == len(doc.segments)
     assert doc.diarization_model == 'MOSS'
-    assert set(doc.resume_data['speaker_audit']['windows']) == {'0', '1', '2'}
+    assert set(doc.resume_data['speaker_audit']['windows']) == {'0', '1'}
+
+
+def test_legacy_stable_checkpoint_replans_only_unsaved_audio(job_fixture, monkeypatch):
+    from yoho.engine import transcribe
+    from yoho.moss_presets import MOSS_ONLY
+    from yoho.resume import signature
+    from yoho.revisions import edit
+
+    monkeypatch.setattr('yoho.runtime.load_audio', lambda _: np.ones(240 * 16000, dtype=np.float32))
+    estimates, lengths = [], []
+
+    def estimate(_free, _cache, policy, _device):
+        estimates.append(policy)
+        return 180
+
+    def decode(_model, _tok, _processor, samples, *_):
+        duration = len(samples) / 16000
+        lengths.append(duration)
+        return f'[0][S01]이어서 전사한 대화[{duration}]'
+
+    monkeypatch.setattr('yoho.moss_job.estimate_window', estimate)
+    monkeypatch.setattr('yoho.moss_job.decode_torch', decode)
+    monkeypatch.setattr('faster_whisper.vad.get_speech_timestamps', lambda *_: [])
+    monkeypatch.setattr('yoho.moss_speaker_recovery.recover_speakers', lambda *_: False)
+    spec = signature(job_fixture, MOSS_ONLY, 'ko', None, '', memory_policy='stable')
+    row = Segment(20, 30, '저장된 원래 대화', 'A')
+    edit(row, 'text', '저장된 수정본')
+    edit(row, 'speaker', 'B')
+    checkpoint = Transcript(str(job_fixture), [row], resume_data={
+        'signature': spec, 'windows': [[start, start + 40] for start in range(0, 240, 40)],
+        'completed': [0, 1], 'until': 80,
+    })
+    result = transcribe(job_fixture, key=MOSS_ONLY, language='ko', resume=checkpoint)
+
+    assert estimates == ['maximum']
+    assert lengths == [140, 140]
+    assert result.resume_data['windows'] == [[0, 40], [40, 80], [80, 160], [160, 240]]
+    assert result.resume_data['completed'] == [0, 1, 2, 3]
+    assert result.resume_data['signature'] == spec
+    restored = next(segment for segment in result.segments if segment.id == row.id)
+    assert restored.versions['text']['user'] == '저장된 수정본'
+    assert restored.versions['speaker']['user'] == 'B'
 
 
 def test_single_moss_pass_keeps_suspicious_text_and_skips_speaker_audit(job_fixture, monkeypatch):

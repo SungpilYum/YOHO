@@ -75,10 +75,8 @@ class SettingsDialog(QDialog):
             form.addRow('개발자용 분석 방식', self.developer_engine)
             self.developer_mode.toggled.connect(lambda checked: form.setRowVisible(self.developer_engine, checked))
             form.setRowVisible(self.developer_engine, preferences.developer_mode)
-        self.memory_policy = QComboBox()
-        self.memory_policy.addItem('안정 우선', 'stable')
-        self.memory_policy.addItem('메모리 최대 활용', 'maximum')
-        self.memory_policy.setCurrentIndex(self.memory_policy.findData(preferences.memory_policy))
+        self.memory_policy = QLabel('최대 활용 · 메모리 부족 시 자동 조정')
+        self.memory_policy.setWordWrap(True)
         self.engine.currentIndexChanged.connect(self.update_memory_policy)
         self.developer_engine.currentIndexChanged.connect(self.update_memory_policy)
         self.developer_mode.toggled.connect(self.update_memory_policy)
@@ -152,7 +150,7 @@ class SettingsDialog(QDialog):
     def value(self):
         engine = self.selected_engine()
         general = self.engine.currentData()
-        return Preferences(engine=engine, memory_policy=self.memory_policy.currentData(), language=self.language.currentData(),
+        return Preferences(engine=engine, language=self.language.currentData(),
             hotwords=self.hotwords.toPlainText().strip()[:2000], playback_rate=self.rate.currentData(),
             expressions=self.expression_preference, filler_parentheses=self.filler_parentheses.isChecked(),
             transcript_font_px=self.transcript_font_px, layout_density=self.layout_density,

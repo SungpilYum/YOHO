@@ -94,7 +94,7 @@ def prepare_whisper(device='cpu'):
 def transcribe(audio: Path, key="turbo", language="ko", status=lambda _: None,
                progress=lambda _: None, cancel=None, num_speakers=None, hotwords="", partial=lambda _: None,
                resume=None, speaker_progress=None, execution=lambda *_: None, profile=lambda *_: None,
-               whisper_device=None, memory_policy='stable', window_limit=None, speaker_policy=None,
+               whisper_device=None, memory_policy='maximum', window_limit=None, speaker_policy=None,
                embedding=None) -> Transcript:
     from .diarization import validate_count
     validate_count(num_speakers)

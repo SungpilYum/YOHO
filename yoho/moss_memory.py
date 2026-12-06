@@ -12,6 +12,7 @@ OVERLAP_SECONDS = 24
 MOSS_ONLY_OVERLAP_SECONDS = 60
 MIN_WINDOW_SECONDS = 15
 MIB = 1024**2
+MEMORY_RETRY_FRACTION = .85
 
 
 def generation_budget(seconds):
@@ -62,16 +63,26 @@ def estimate_window(free, cache_bytes, policy, device='mlx'):
     return math.floor(2 * budget / (linear + math.sqrt(linear**2 + 4 * quadratic * budget)))
 
 
-def plan_windows(duration, maximum, *, solo=False):
+def plan_windows(duration, maximum, *, solo=False, prior_audio=False, overlap=True, prefer_first=False):
     context_limit = (CONTEXT_TOKENS - 2 * PROMPT_ALLOWANCE) / (
         AUDIO_TOKENS_PER_SECOND + TIMESTAMP_TOKENS_PER_SECOND + OUTPUT_TOKENS_PER_SECOND)
     maximum = min(maximum, 90 * 60, context_limit)
     if maximum < min(duration, MIN_WINDOW_SECONDS):
         raise MemoryError('전사에 필요한 여유 메모리가 부족합니다. 다른 앱을 닫은 뒤 다시 시도하세요.')
-    if duration <= maximum:
+    preceding = overlap_length(duration, solo=solo) if prior_audio and overlap else 0
+    if duration + preceding <= maximum:
         return [[0.0, duration]]
-    overlap = min(MOSS_ONLY_OVERLAP_SECONDS, maximum / 2) if solo else overlap_length(maximum)
-    owned = maximum - overlap
+    if overlap:
+        # Reserve enough context for a window that follows already processed audio.
+        owned = max(maximum - MOSS_ONLY_OVERLAP_SECONDS, maximum / 2) if solo else max(
+            maximum - OVERLAP_SECONDS, maximum / 1.25)
+    else:
+        owned = maximum
+    if prefer_first:
+        first = owned if prior_audio else maximum
+        if first < duration:
+            remainder = plan_windows(duration - first, maximum, solo=solo, prior_audio=True, overlap=overlap)
+            return [[0.0, first], *[[first + start, first + end] for start, end in remainder]]
     count = math.ceil(duration / owned)
     return [[duration * i / count, duration * (i + 1) / count] for i in range(count)]
 

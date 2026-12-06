@@ -292,8 +292,11 @@ class TranscriptDelegate(CorrectionDelegate):
         painter.save()
         painter.fillRect(rect,background)
         if index.column()==2:
-            speaker=str(index.data(SPEAKER_ID_ROLE) or '')
-            name=str(index.data(SPEAKER_NAME_ROLE) or '')
+            pending = self.pending_speaker(segment.id)
+            speaker = pending or str(index.data(SPEAKER_ID_ROLE) or '')
+            name = self.window.doc.speaker_names.get(pending, '') if pending else str(index.data(SPEAKER_NAME_ROLE) or '')
+            if pending:
+                name = f'{name} · 선택' if name else '선택'
             opt.text=''
             icon=QIcon(opt.icon)
             opt.icon=QIcon()
@@ -305,12 +308,14 @@ class TranscriptDelegate(CorrectionDelegate):
             painter.setBrush(QColor(theme_color(self.window.preferences,'badge')))
             painter.drawRoundedRect(badge,7,7)
             painter.setFont(opt.font)
-            painter.setPen(revision_color(segment,index.column(),self.window.preferences))
+            preferences = self.window.preferences
+            color = QColor(getattr(preferences, preferences.theme + '_user')) if pending else revision_color(
+                segment, index.column(), preferences)
+            painter.setPen(color)
             painter.drawText(badge,Qt.AlignmentFlag.AlignCenter,speaker)
             if name:
                 width = max(0, rect.right() - badge.right() - 17 - warning_space - (18 if not icon.isNull() else 0))
                 label=QRect(badge.right()+8,rect.top(),width,rect.height())
-                painter.setPen(revision_color(segment,index.column(),self.window.preferences))
                 painter.drawText(label,Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                     opt.fontMetrics.elidedText(name,Qt.TextElideMode.ElideRight,label.width()))
             if not icon.isNull():

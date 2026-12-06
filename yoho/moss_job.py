@@ -350,28 +350,54 @@ def prepare_decoder(key, cancel, profile):
     return decode, device, cache_bytes, identity
 
 
-def split_pending_window(data, index, pieces, audit, *, recover_format=False):
-    """Refine only an uncommitted interval, keeping later checkpoints indexed."""
+def replace_pending_windows(data, index, stop, replacements, audit, *, recover_format=False):
+    """Replace an unfinished span without moving its completed neighbors in audio time."""
     windows = data['windows']
-    start, end = windows[index]
-    edges = [start + (end - start) * part / pieces for part in range(pieces)] + [end]
-    windows[index:index + 1] = [list(pair) for pair in zip(edges, edges[1:])]
+    shift = len(replacements) - (stop - index)
+    windows[index:stop] = replacements
 
     def moved(key):
-        return key if key < index else key + pieces - 1
+        return key if key < index else key + shift
 
     for field in ('completed', 'empty_windows', 'silent_windows', 'format_windows'):
         if field in data:
-            data[field] = [moved(key) for key in data[field] if key != index]
+            data[field] = [moved(key) for key in data[field] if not index <= key < stop]
     if recover_format:
         pending = data.setdefault('format_windows', [])
-        pending.extend(range(index, index + pieces))
+        pending.extend(range(index, index + len(replacements)))
     if audit:
-        entries = {str(moved(int(key))): value for key, value in audit.windows.items() if int(key) != index}
+        entries = {str(moved(int(key))): value for key, value in audit.windows.items() if not index <= int(key) < stop}
         audit.windows.clear()
         audit.windows.update(entries)
         audit.state.pop('report', None)
     data['window_revision'] = int(data.get('window_revision', 0)) + 1
+
+
+def replan_pending_windows(data, maximum, *, solo, overlap, audit=None, retry_index=None):
+    windows = data['windows']
+    completed = set(data['completed'])
+    format_windows = set(data.get('format_windows', ()))
+    spans = []
+    index = retry_index if retry_index is not None else 0
+    while index < len(windows):
+        if index in completed:
+            index += 1
+            continue
+        stop = index + 1
+        if index not in format_windows:
+            while stop < len(windows) and stop not in completed and stop not in format_windows:
+                stop += 1
+        spans.append((index, stop))
+        index = stop
+
+    for index, stop in reversed(spans):
+        start, end = windows[index][0], windows[stop - 1][1]
+        relative = plan_windows(end - start, maximum, solo=solo, prior_audio=start > 0,
+                                overlap=overlap, prefer_first=index == retry_index)
+        replacements = [[start + left, start + right] for left, right in relative]
+        replacements[0][0], replacements[-1][1] = start, end
+        if replacements != windows[index:stop]:
+            replace_pending_windows(data, index, stop, replacements, audit, recover_format=index in format_windows)
 
 
 def transcribe_moss(audio, language, count, hotwords, status, progress, cancel, partial,
@@ -390,7 +416,10 @@ def transcribe_moss(audio, language, count, hotwords, status, progress, cancel, 
     decode, device, cache_bytes, identity = prepare_decoder(key, cancel, profile)
     execution('asr', key, device)
     fixed = count if speaker_policy != 'hint' else None
-    settings = signature(audio, key, language, count, hotwords, memory_policy=memory_policy,
+    # The old policy is part of a checkpoint's identity, even though all processing now
+    # uses the same adaptive planner.
+    saved_policy = resume.resume_data.get('signature', {}).get('memory_policy') if resume else None
+    settings = signature(audio, key, language, count, hotwords, memory_policy=saved_policy or 'maximum',
                          speaker_policy=speaker_policy)
     doc = prepare(Transcript(str(audio.resolve()), model=identity, language=language or 'auto',
                              speaker_mode='auto' if count is None else 'fixed' if fixed else 'hint',
@@ -424,12 +453,15 @@ def transcribe_moss(audio, language, count, hotwords, status, progress, cancel, 
                         row.versions['speaker']['ai'] = row.speaker
     data['duration'] = duration
     free = available_bytes(device)
-    maximum = estimate_window(free, cache_bytes, memory_policy, device)
+    maximum = max(MIN_WINDOW_SECONDS, estimate_window(free, cache_bytes, 'maximum', device))
     if window_limit is not None:
         maximum = min(maximum, window_limit)
     try:
         if resume:
             windows = data['windows']
+            if not data.get('moss_adaptive_plan'):
+                replan_pending_windows(data, maximum, solo=solo, overlap=not full_speakers)
+            maximum = min(maximum, data.get('moss_input_limit', maximum))
         elif full_speakers and maximum >= 30:
             from faster_whisper.vad import get_speech_timestamps, VadOptions
             from .moss import analysis_windows
@@ -442,6 +474,7 @@ def transcribe_moss(audio, language, count, hotwords, status, progress, cancel, 
         error.add_note(f'MOSS {device}: {free // 1024**2} MiB available, {maximum}s window, {memory_policy}')
         raise
     data['windows'] = windows
+    data['moss_adaptive_plan'] = True
     if len(windows) > 1 and not full_speakers:
         status(f'메모리에 맞춰 녹음을 {len(windows)}개 구간으로 처리합니다.')
     with ExitStack() as resources:
@@ -609,30 +642,38 @@ def transcribe_windows(doc, samples, windows, decode, open_audit, language, coun
                 last_end = max((row.end - read_start for row in parts), default=0.)
                 incomplete_tail = bool(parts) and (getattr(raw, 'truncated', False) or audible_tail(chunk, last_end))
             except (MemoryError, RuntimeError) as error:
-                if not out_of_memory(error) or end - start < 2 * MIN_WINDOW_SECONDS:
+                if not out_of_memory(error) or end - read_start <= MIN_WINDOW_SECONDS:
                     raise
                 needs_split = 'memory'
         if needs_split:
-            if end - start < 2 * MIN_WINDOW_SECONDS:
+            if needs_split == 'format' and end - start < 2 * MIN_WINDOW_SECONDS:
                 data['empty_windows'] = sorted(set(data.get('empty_windows', ())) | {index})
                 data['format_windows'] = sorted(set(data.get('format_windows', ())) | {index})
                 partial(doc)
                 from .progress import clock_text
                 raise WindowOutputError(f'{clock_text(start)}–{clock_text(end)} 구간에서 시간표시가 있는 대사를 읽지 못했습니다.')
             if needs_split == 'memory':
+                from .moss_memory import MEMORY_RETRY_FRACTION
+
                 release_scratch(device)
-                pieces = 2
-                reason = '메모리 부족으로'
+                reduced = max(MIN_WINDOW_SECONDS, int((end - read_start) * MEMORY_RETRY_FRACTION))
+                bridge_capacity = min(bridge_capacity or reduced, reduced)
+                data['moss_input_limit'] = bridge_capacity
+                replan_pending_windows(data, bridge_capacity, solo=solo, overlap=whole is None,
+                                       audit=audit, retry_index=index)
+                message = f'메모리 부족 · 겹침 포함 최대 {bridge_capacity}초로 다시 시도합니다.'
             else:
                 reserve = overlap_length(FORMAT_RECOVERY_SECONDS / 2, solo=True) if solo else overlap_length(FORMAT_RECOVERY_SECONDS)
                 pieces = max(2, ceil((end - start) / (FORMAT_RECOVERY_SECONDS - reserve)))
-                reason = '시간표시가 빠져'
+                edges = [start + (end - start) * part / pieces for part in range(pieces)] + [end]
+                replace_pending_windows(data, index, index + 1, [list(pair) for pair in zip(edges, edges[1:])],
+                                        audit, recover_format=True)
+                message = '시간표시가 빠져 해당 구간을 더 작게 나눠 전사합니다.'
                 saved_draft = None
-            split_pending_window(data, index, pieces, audit, recover_format=recovering or needs_split == 'format')
             data.pop('moss_window_progress', None)
             if audit is None and open_audit:
                 audit = open_audit()
-            status(f'{reason} 해당 구간을 더 작게 나눠 전사합니다. 전체 {len(windows)}개 구간')
+            status(f'{message} 전체 {len(windows)}개 구간')
             if saved_draft is not None:
                 saved_draft.resume_data = {**data, 'draft_ids': saved_draft.resume_data['draft_ids'],
                                           'until': saved_draft.resume_data['until']}

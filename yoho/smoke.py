@@ -105,8 +105,7 @@ def run(audio: Path, report: Path):
         from .dialogs import SettingsDialog
         settings = SettingsDialog(window.preferences)
         assert not settings.value().expressions and not settings.filler_parentheses.isChecked()
-        assert settings.memory_policy.currentData() == 'stable'
-        settings.memory_policy.setCurrentIndex(settings.memory_policy.findData('maximum'))
+        assert '자동 조정' in settings.memory_policy.text()
         assert settings.value().memory_policy == 'maximum'
         settings.close()
         mime = QMimeData()

@@ -183,7 +183,8 @@ class MainWindow(QMainWindow):
         self.expressions_btn.setEnabled(False)
         self.expressions_btn.hide()
         result_layout.addLayout(result_header)
-        self.correction_legend = QLabel("더블클릭: 듣기·교정   AI / 연필 클릭: 버전 전환   Enter / Shift+Enter: 같은 위치에서 다음 / 이전   Tab: 열 이동   화자 칸 숫자키: 1=A, 2=B, 3=C   Ctrl+휠: 글자 크기   Ctrl+Enter: 줄바꿈   열 제목 우클릭: 숨기기·복원")
+        speaker_key = '⌘' if sys.platform == 'darwin' else 'Ctrl'
+        self.correction_legend = QLabel(f"더블클릭: 듣기·교정   AI / 연필 클릭: 버전 전환   Enter / Shift+Enter: 다음 / 이전   Tab: 열 이동   대화 칸 {speaker_key}+1~9: 화자 선택 (1=A)   Ctrl+휠: 글자 크기   Ctrl+Enter: 줄바꿈   열 제목 우클릭: 숨기기·복원")
         if sys.platform == 'darwin':
             self.correction_legend.setText(self.correction_legend.text().replace('Ctrl+', '⌘+'))
         self.correction_legend.setObjectName("correctionLegend")
@@ -734,9 +735,9 @@ class MainWindow(QMainWindow):
         return (getattr(row, field), getattr(row, source), deepcopy(row.versions.get(field)), dict(row.reviewed))
 
     def record_correction(self, segment_id, col, before, direction, anchor_y):
-        after = self.correction_state(segment_id, col)
-        target = self.correction_target(segment_id, col, *direction)
-        if before is not None and after != before and target is not None:
+        after = {key: self.correction_state(segment_id, int(key)) for key in before}
+        target = self.correction_target(segment_id, col, *direction) or (segment_id, col)
+        if after != before and all(state is not None for state in (*before.values(), *after.values())):
             self.push_correction((segment_id, col, before, after, target, anchor_y))
 
     def push_correction(self, entry):
@@ -764,31 +765,38 @@ class MainWindow(QMainWindow):
             return False
         self.table.itemDelegate().close_active()
         row = self.doc.segments[index]
-        field = FIELDS[col]
-        source = 'expression_source' if field == 'expression' else field + '_edited'
-        saved, previous = (after, before) if redo else (before, after)
-        value, edit_source, version, reviewed = saved
-        current_version = row.versions.get(field) or {}
-        incoming_ai = current_version.get('ai')
-        previous_ai = (previous[2] or {}).get('ai', previous[0])
-        setattr(row, field, value)
-        setattr(row, source, edit_source)
-        if version is None:
-            row.versions.pop(field, None)
-        else:
-            row.versions[field] = deepcopy(version)
-        if incoming_ai is not None and incoming_ai != previous_ai:
-            from .revisions import revision
+        if not isinstance(before, dict):
+            before, after = {str(col): before}, {str(col): after}
+        saved_fields, previous_fields = (after, before) if redo else (before, after)
+        for column, saved in saved_fields.items():
+            previous = previous_fields[column]
+            field = FIELDS[int(column)]
+            source = 'expression_source' if field == 'expression' else field + '_edited'
+            value, edit_source, version, reviewed = saved
+            current_version = row.versions.get(field) or {}
+            incoming_ai = current_version.get('ai')
+            previous_ai = (previous[2] or {}).get('ai', previous[0])
+            setattr(row, field, value)
+            setattr(row, source, edit_source)
+            if version is None:
+                row.versions.pop(field, None)
+            else:
+                row.versions[field] = deepcopy(version)
+            if incoming_ai is not None and incoming_ai != previous_ai:
+                from .revisions import revision
 
-            active = revision(row, field)
-            active['ai'] = incoming_ai
-            if 'ai_history' in current_version:
-                active['ai_history'] = deepcopy(current_version['ai_history'])
-            apply(row, field, active['active'])
-        for name in before[3].keys() | after[3].keys():
-            if before[3].get(name) != after[3].get(name):
-                row.reviewed[name] = reviewed.get(name, '')
-        if col == 3:
+                active = revision(row, field)
+                active['ai'] = incoming_ai
+                if 'ai_history' in current_version:
+                    active['ai_history'] = deepcopy(current_version['ai_history'])
+                apply(row, field, active['active'])
+            for name in reviewed.keys() | previous[3].keys():
+                if reviewed.get(name) != previous[3].get(name):
+                    if name in reviewed:
+                        row.reviewed[name] = reviewed[name]
+                    else:
+                        row.reviewed.pop(name, None)
+        if '3' in saved_fields:
             if row.text_edited:
                 self._text_edits.add(segment_id)
             else:
@@ -1066,6 +1074,14 @@ class MainWindow(QMainWindow):
         if row < 0:
             add(menu, 'insert_empty', '행 추가', 'row-insert-below')
             return
+        if speakers := self.correction_speakers():
+            choices = menu.addMenu('화자 변경…')
+            segment_id = self.doc.segments[row].id
+            for speaker in speakers:
+                name = self.doc.speaker_names.get(speaker)
+                choice = choices.addAction(f'{speaker} · {name}' if name else speaker)
+                choice.triggered.connect(lambda _checked=False, speaker=speaker: QTimer.singleShot(
+                    0, self, lambda: self.table.itemDelegate().stage_speaker(segment_id, speaker)))
         if not compact:
             add(menu, 'insert_above', '위에 행 추가', 'row-insert-above')
             add(menu, 'insert_below', '아래에 행 추가', 'row-insert-below')

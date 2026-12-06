@@ -54,6 +54,13 @@ def speaker_digit(event):
         return str(event.key() - Qt.Key.Key_0)
 
 
+def speaker_shortcut(event):
+    modifiers = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+    # Qt reports Command as ControlModifier on macOS.
+    if modifiers == Qt.KeyboardModifier.ControlModifier and Qt.Key.Key_1 <= event.key() <= Qt.Key.Key_9:
+        return event.key() - Qt.Key.Key_0
+
+
 class CorrectionTextEdit(QPlainTextEdit):
     composing = False
     preedit_text = ''
@@ -229,6 +236,12 @@ class CorrectionTable(QTableWidget):
         if redo is not None and self.window.replay_correction(redo):
             event.accept()
             return
+        if self.currentColumn() == 3 and self.currentRow() >= 0 and (number := speaker_shortcut(event)):
+            if not event.isAutoRepeat():
+                segment = self.window.doc.segments[self.currentRow()]
+                self.itemDelegate().stage_speaker_number(segment.id, number)
+            event.accept()
+            return
         if self.currentColumn() == 2 and self.rowCount() and (digit := speaker_digit(event)) is not None:
             delegate = self.itemDelegate()
             segment = self.window.doc.segments[self.currentRow()]
@@ -371,6 +384,8 @@ class CorrectionDelegate(QStyledItemDelegate):
         super().destroyEditor(editor,index)
         if row is not None:
             self.window.table.resizeRowToContents(row)
+            if getattr(editor, 'pending_speaker', None):
+                self.window.table.viewport().update()
         if hasattr(self.window, 'revision_controls'):
             self.window.revision_controls.schedule()
 
@@ -394,10 +409,16 @@ class CorrectionDelegate(QStyledItemDelegate):
         cursor=editor.cursorPosition() if isinstance(editor,CorrectionTextEdit) else None
         start=editor.selectionStart() if isinstance(editor,CorrectionTextEdit) else -1
         length=len(editor.selectedText().encode('utf-16-le'))//2 if isinstance(editor,CorrectionTextEdit) else 0
-        if value != editor.initial_value:
-            before = None if getattr(editor, 'finishing', False) else self.window.correction_state(editor.segment_id, editor.column)
-            self.window.commit_correction(editor.segment_id, editor.column, value)
-            editor.initial_value = value
+        pending = getattr(editor, 'pending_speaker', None)
+        if value != editor.initial_value or pending:
+            before = None if editor.finishing else self.snapshot(editor)
+            if value != editor.initial_value:
+                self.window.commit_correction(editor.segment_id, editor.column, value)
+                editor.initial_value = value
+            if pending:
+                self.window.commit_correction(editor.segment_id, 2, pending)
+                editor.pending_speaker = None
+                self.window.table.viewport().update()
             if before is not None:
                 self.window.record_correction(editor.segment_id, editor.column, before, (0, 0),
                                               self.window.table.rowViewportPosition(index.row()))
@@ -406,6 +427,32 @@ class CorrectionDelegate(QStyledItemDelegate):
             if start>=0 and length>0:
                 editor.setSelection(start+length,-length) if cursor==start else editor.setSelection(start,length)
         self.window.workspace.editor_changed(editor)
+
+    def snapshot(self, editor):
+        columns = (editor.column, 2) if getattr(editor, 'pending_speaker', None) else (editor.column,)
+        return {str(col): self.window.correction_state(editor.segment_id, col) for col in columns}
+
+    def pending_speaker(self, segment_id):
+        editor = self.active_editor
+        if editor is not None and isValid(editor) and editor.segment_id == segment_id:
+            return getattr(editor, 'pending_speaker', None)
+        return None
+
+    def stage_speaker(self, segment_id, speaker):
+        self.window.begin_correction(segment_id, 3)
+        editor = self.active_editor
+        if isinstance(editor, CorrectionTextEdit) and isValid(editor) and editor.column == 3 and editor.segment_id == segment_id:
+            editor.pending_speaker = speaker
+            self.window.table.viewport().update()
+            return True
+        return False
+
+    def stage_speaker_number(self, segment_id, number):
+        from .diarization import speaker_label
+
+        speaker = speaker_label(number - 1)
+        if speaker in self.window.correction_speakers():
+            self.stage_speaker(segment_id, speaker)
 
     def commit_active(self):
         editor = self.active_editor
@@ -460,6 +507,12 @@ class CorrectionDelegate(QStyledItemDelegate):
         if event.type() == QEvent.Type.Wheel and self.window.table.zoom_wheel(event):
             return True
         if event.type() in (QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride):
+            if isinstance(editor, CorrectionTextEdit) and editor.column == 3 and (number := speaker_shortcut(event)):
+                if not editor.composing:
+                    event.accept()
+                    if event.type() == QEvent.Type.KeyPress and not event.isAutoRepeat():
+                        self.stage_speaker_number(editor.segment_id, number)
+                    return True
             if action := row_shortcut(event):
                 event.accept()
                 if (event.type() == QEvent.Type.KeyPress and not event.isAutoRepeat()
@@ -478,6 +531,12 @@ class CorrectionDelegate(QStyledItemDelegate):
             redo = correction_replay(event)
             native = isinstance(editor, CorrectionTextEdit) and redo is not None and (
                 editor.document().isRedoAvailable() if redo else editor.document().isUndoAvailable())
+            if redo is False and not native and getattr(editor, 'pending_speaker', None) and not editor.composing:
+                event.accept()
+                if event.type() == QEvent.Type.KeyPress:
+                    editor.pending_speaker = None
+                    self.window.table.viewport().update()
+                return True
             if redo is not None and not native and not getattr(editor, 'composing', False):
                 if self.window.can_replay_correction(redo):
                     event.accept()
@@ -512,7 +571,7 @@ class CorrectionDelegate(QStyledItemDelegate):
                         editor.setCurrentIndex(current.row())
                     editor.hidePopup()
                 segment_id, col = editor.segment_id, editor.column
-                before = self.window.correction_state(segment_id, col)
+                before = self.snapshot(editor)
                 self.commitData.emit(editor)
                 if direction == (1, 0):
                     self.window.acknowledge_review(segment_id)

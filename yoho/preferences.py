@@ -30,7 +30,7 @@ class Preferences:
     light_user: str = '#1565c0'
     dark_ai: str = '#e6edf3'
     dark_user: str = '#7db7ff'
-    memory_policy: str = 'stable'
+    memory_policy: str = 'maximum'
     limit_speakers: bool = False
     developer_mode: bool = False
     general_engine: str | None = None
@@ -61,8 +61,7 @@ class Preferences:
                 p.transcript_font_px = 16
             if p.layout_density not in ('standard', 'compact'):
                 p.layout_density = 'standard'
-            if p.memory_policy not in ('stable', 'maximum'):
-                p.memory_policy = 'stable'
+            p.memory_policy = defaults.memory_policy
             for name in ('limit_speakers', 'developer_mode'):
                 if type(getattr(p, name)) is not bool:
                     setattr(p, name, False)

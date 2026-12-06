@@ -106,6 +106,48 @@ def test_speaker_numbers_commit_with_enter_and_advance(window):
     assert w.doc.segments[2].speaker == 'J'
 
 
+def test_choose_speaker_from_dialogue_and_undo_the_entire_correction(window):
+    from yoho.review_warnings import visible_warning
+
+    app, w, played = window
+    row = w.doc.segments[0]
+    row.review_warnings = {'speaker': '화자 확인', 'text': '대화 확인'}
+    w.begin_correction(row.id, 3, play=True)
+    app.processEvents()
+    active = editor(w)
+    active.setText('대화 수정')
+    active.setCursorPosition(2)
+    press(app, w, Qt.Key.Key_2, Qt.KeyboardModifier.ControlModifier)
+    assert editor(w) is active and active.cursorPosition() == 2 and played == [0]
+    assert w.table.itemDelegate().pending_speaker(row.id) == 'B' and row.speaker == 'A'
+    press(app, w, Qt.Key.Key_Return)
+    assert (row.text, row.speaker, row.speaker_edited) == ('대화 수정', 'B', True)
+    assert not visible_warning(row, 2) and not visible_warning(row, 3)
+    assert (w.table.currentRow(), w.table.currentColumn()) == (1, 3) and played == [0, 1]
+    assert len(w._correction_undo) == 1
+
+    press(app, w, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert (row.text, row.speaker, row.speaker_edited) == ('첫 발화', 'A', False)
+    assert visible_warning(row, 2) and visible_warning(row, 3)
+    assert (w.table.currentRow(), w.table.currentColumn()) == (0, 3)
+    press(app, w, Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier)
+    assert (row.text, row.speaker, row.speaker_edited) == ('대화 수정', 'B', True)
+
+
+def test_dialogue_shortcut_creates_no_new_speaker_and_escape_cancels(window):
+    app, w, played = window
+    row = w.doc.segments[-1]
+    w.table.setCurrentCell(2, 3)
+    w.table.setFocus()
+    press(app, w, Qt.Key.Key_9, Qt.KeyboardModifier.ControlModifier)
+    assert w.table.itemDelegate().pending_speaker(row.id) is None
+    press(app, w, Qt.Key.Key_2, Qt.KeyboardModifier.ControlModifier)
+    assert isinstance(editor(w), QPlainTextEdit) and w.table.itemDelegate().pending_speaker(row.id) == 'B'
+    press(app, w, Qt.Key.Key_Escape)
+    assert row.speaker == 'A' and w.table.itemDelegate().pending_speaker(row.id) is None
+    assert not played and not w._correction_undo
+
+
 def test_row_menu_add_merge_and_delete_are_undoable(window, monkeypatch):
     from PySide6.QtWidgets import QTableWidgetSelectionRange
 
