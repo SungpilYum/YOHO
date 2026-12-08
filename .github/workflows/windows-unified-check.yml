@@ -1,7 +1,11 @@
 name: Windows unified installer and Store package on CPU
+run-name: Verify Windows packages for ${{ inputs.release_tag }}
 on:
   workflow_dispatch:
     inputs:
+      release_tag:
+        description: Tagged draft release to verify
+        required: true
       package_sha256:
         description: SHA-256 of the unsigned Store candidate in the tagged draft release
         required: true
@@ -9,6 +13,9 @@ permissions:
   contents: read
 jobs:
   offline:
+    # GitHub makes draft release assets visible only to users with push access.
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -17,11 +24,14 @@ jobs:
     timeout-minutes: 65
     env:
       GH_TOKEN: ${{ github.token }}
-      TAG: ${{ github.ref_name }}
+      TAG: ${{ inputs.release_tag }}
       PACKAGE_SHA256: ${{ inputs.package_sha256 }}
       FORMAT: ${{ matrix.format }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ inputs.release_tag }}
+          persist-credentials: false
       - name: Install and transcribe with automatic device selection
         shell: pwsh
         run: |
