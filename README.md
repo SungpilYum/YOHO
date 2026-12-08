@@ -2,7 +2,7 @@
 
 YOHO는 상담 녹음을 내 컴퓨터에서 축어록으로 만드는 무료 앱입니다. 녹음 파일을 열면 대화와 화자를 나눠 적고, 문장을 더블클릭하면 그 부분을 다시 들으며 고칠 수 있습니다. 전사와 저장은 로컬에서 이루어지며, 설치 후에는 인터넷 연결 없이 사용할 수 있습니다.
 
-**[정식판 다운로드](https://github.com/SungpilYum/YOHO/releases/latest)**
+**[YOHO 상담 축어록 프로그램 소개·사용 예시](https://sungpilyum.github.io/YOHO/)** · [정식판 다운로드](https://github.com/SungpilYum/YOHO/releases/latest)
 
 ## 내 컴퓨터에 설치하기
 
