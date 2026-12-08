@@ -9,7 +9,6 @@ import subprocess
 import sys
 import urllib.request
 import venv
-import zipfile
 
 ROOT = Path(__file__).resolve().parent
 TORCH = '2.11.0'
@@ -186,17 +185,11 @@ def build(python, args):
         output = ROOT / 'dist' / 'releases'
         output.mkdir(parents=True, exist_ok=True)
         version = __import__('yoho').__version__
-        base = 'YOHO-' + version + '-Windows-' + ('GPU-Setup' if args.backend == 'nvidia' else 'Setup')
+        base = 'YOHO-' + version + '-Windows-Setup'
         command = [compiler, '/DPackageRoot=' + str(package), '/O' + str(output), '/F' + base]
         if args.backend == 'nvidia':
             command.append('/DGPUDistribution')
         run(command + [ROOT / 'installer.iss'])
-        if args.backend == 'nvidia':
-            with zipfile.ZipFile(output / ('YOHO-' + version + '-Windows-GPU.zip'), 'w', zipfile.ZIP_STORED, allowZip64=True) as archive:
-                for path in sorted(output.glob(base + '*')):
-                    if path.suffix in ('.exe', '.bin'):
-                        archive.write(path, path.name)
-                archive.writestr('INSTALL.txt', 'Extract ALL files, then run ' + base + '.exe. Keep .bin files beside it.\n')
         if args.expressions:
             run([compiler, '/DModelRoot=' + str(ROOT / 'models'), '/O' + str(output), ROOT / 'installer-expressions.iss'])
         checksums(output)
@@ -232,11 +225,15 @@ def main():
             stream.reconfigure(encoding='utf-8', errors='replace')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=['setup', 'run', 'test', 'verify', 'build'])
-    parser.add_argument('--backend', choices=['cpu', 'nvidia'], default='cpu')
+    parser.add_argument('--backend', choices=['cpu', 'nvidia'])
     parser.add_argument('--expressions', action='store_true', help='Also download optional nonverbal AI models')
     parser.add_argument('--installer', action='store_true', help='Build a Windows installer or macOS disk image')
     parser.add_argument('--smoke', action='store_true', help='Download pinned public audio and test actual offline inference')
     args = parser.parse_args()
+    if os.name == 'nt' and args.installer and args.backend == 'cpu':
+        parser.error('The Windows installer includes both NVIDIA and CPU support. Omit --backend.')
+    if args.backend is None:
+        args.backend = 'nvidia' if os.name == 'nt' and args.command == 'build' else 'cpu'
     python = ensure_environment(args.backend)
     if args.command == 'test':
         run([python, '-m', 'pytest', '-q'])

@@ -35,7 +35,8 @@ def run(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('audio', type=Path)
     parser.add_argument('report', type=Path)
-    parser.add_argument('--device', choices=['cpu', 'mps', 'mlx', 'cuda'], required=True)
+    parser.add_argument('--device', choices=['auto', 'cpu', 'mps', 'mlx', 'cuda'], required=True)
+    parser.add_argument('--export-txt', type=Path, help='Save the completed counseling transcript')
     parser.add_argument('--model', choices=[*MOSS_PRESETS, *WHISPER_PRESETS], default='moss')
     comparison = parser.add_mutually_exclusive_group()
     comparison.add_argument('--compare-cpu', action='store_true')
@@ -72,6 +73,10 @@ def run(argv):
             clear_models()
         device = args.device
         acceleration, gpu_doc = measure(args, args.device)
+        if args.export_txt:
+            gpu_doc.export_counseling(args.export_txt)
+            if not args.export_txt.read_text(encoding='utf-8-sig').strip():
+                raise RuntimeError('Empty transcript export')
         result.update(acceleration, ok=True)
         if baseline:
             def dialogue(doc):
@@ -145,7 +150,7 @@ def measure(args, device, key=None):
         actual = preferred_device()
         dtype = {'cuda': 'int8_float16', 'cpu': 'int8', 'mps': 'float16'}[actual]
         revision = whisper_revision
-    if actual != device:
+    if device != 'auto' and actual != device:
         raise RuntimeError(f'Requested {device}, but this environment selected {actual}')
     initialization = time.perf_counter() - started
     data = dict(device=actual, dtype=str(dtype), hardware=hardware_name(actual, torch),
@@ -174,14 +179,14 @@ def measure(args, device, key=None):
 
         doc = transcribe_session(args.audio, key=key, language=args.language, num_speakers=2,
                                  expressions=False, partial=partial, profile=profile, execution=execution,
-                                 whisper_device=actual if key in WHISPER_PRESETS else None,
+                                 whisper_device=actual if key in WHISPER_PRESETS and device != 'auto' else None,
                                  speaker_policy=args.speaker_policy or ('hint' if key == PARALLEL_PRESET else None))
         elapsed = time.perf_counter() - started
         duration = doc.resume_data.get('duration', 0)
         if first_row is None or not duration or not doc.resume_data.get('complete'):
             raise RuntimeError('Benchmark needs a completed transcript with spoken audio')
-        if backends.get('asr', {}).get('device') != device:
-            raise RuntimeError(f'ASR execution did not confirm {device}')
+        if backends.get('asr', {}).get('device') != actual:
+            raise RuntimeError(f'ASR execution did not confirm {actual}')
         data['runs'].append({'run': name, 'first_rows_s': round(first_row, 3), 'total_s': round(elapsed, 3),
                      'audio_s': duration, 'audio_seconds_per_second': round(duration / elapsed, 3),
                      'rows': len(doc.segments), 'detected_speakers': doc.detected_speakers,

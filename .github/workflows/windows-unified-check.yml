@@ -1,0 +1,86 @@
+name: Windows unified installer and Store package on CPU
+on:
+  workflow_dispatch:
+    inputs:
+      package_sha256:
+        description: SHA-256 of the unsigned Store candidate in the tagged draft release
+        required: true
+permissions:
+  contents: read
+jobs:
+  offline:
+    strategy:
+      fail-fast: false
+      matrix:
+        format: [msix, setup]
+    runs-on: windows-2025
+    timeout-minutes: 65
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+      PACKAGE_SHA256: ${{ inputs.package_sha256 }}
+      FORMAT: ${{ matrix.format }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Install and transcribe with automatic device selection
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:TAG -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -or $env:PACKAGE_SHA256 -notmatch '^[a-fA-F0-9]{64}$') {throw 'Invalid release inputs'}
+          $assets=(gh release view $env:TAG --json assets | ConvertFrom-Json).assets
+          if ($LASTEXITCODE) {throw 'Release lookup failed'}
+          $dir=New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'unified')
+          function Download($asset) {
+              gh release download $env:TAG -p $asset.name -D $dir
+              if ($LASTEXITCODE) {throw "Failed to download $($asset.name)"}
+              $path=Join-Path $dir $asset.name
+              if ('sha256:'+(Get-FileHash $path).Hash.ToLower() -ne $asset.digest) {throw 'Release asset digest mismatch'}
+              return $path
+          }
+          $sample=Get-Content models.lock.json -Raw | ConvertFrom-Json | Select-Object -ExpandProperty smoke_sample
+          $wav=Join-Path $dir $sample.file
+          curl.exe -fsSL --retry 3 "https://huggingface.co/$($sample.repo)/resolve/$($sample.revision)/$($sample.file)" -o $wav
+          if ((Get-FileHash $wav).Hash -ne $sample.sha256) {throw 'Audio hash mismatch'}
+          Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion
+          $family=@{}
+          if ($env:FORMAT -eq 'msix') {
+              $parts=@($assets | Where-Object name -match '^preflight-msix\.part\d{3}$' | Sort-Object name)
+              if (!$parts.Count) {throw 'Missing MSIX parts'}
+              $package=Join-Path $dir 'YOHO.msix'
+              $output=[IO.File]::Create($package)
+              try {
+                  foreach ($part in $parts) {
+                      $path=Download $part
+                      $inputFile=[IO.File]::OpenRead($path)
+                      try {$inputFile.CopyTo($output)} finally {$inputFile.Dispose()}
+                      Remove-Item -LiteralPath $path
+                  }
+              } finally {$output.Dispose()}
+              if ((Get-FileHash $package).Hash -ne $env:PACKAGE_SHA256) {throw 'MSIX SHA-256 mismatch'}
+              # Test signing is confined to this disposable runner.
+              $cert=New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=YOHO Preflight' -CertStoreLocation Cert:\CurrentUser\My
+              $public=Export-Certificate -Cert $cert -FilePath (Join-Path $dir 'preflight.cer')
+              Import-Certificate -FilePath $public.FullName -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+              $sdk=Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+              & $sdk.FullName sign /fd SHA256 /sha1 $cert.Thumbprint $package
+              if ($LASTEXITCODE) {throw 'Test signing failed'}
+              Add-AppxPackage -Path $package
+              $app=Get-AppxPackage -Name YOHO.Transcript.Preflight
+              $exe=Join-Path $app.InstallLocation YOHO.exe
+              $family.PackageFamily=$app.PackageFamilyName
+          } else {
+              $files=@($assets | Where-Object name -match '-Windows-Setup(?:-\d+\.bin|\.exe)$')
+              if ($files.Count -lt 2) {throw 'Missing installer'}
+              foreach ($file in $files) {$null=Download $file}
+              $setup=Get-ChildItem $dir -Filter '*.exe'
+              $destination=Join-Path $dir app
+              $install=Start-Process $setup.FullName -WindowStyle Hidden -ArgumentList "/VERYSILENT /NORESTART /SUPPRESSMSGBOXES /VALIDATION=1 /DIR=`"$destination`"" -PassThru -Wait
+              if ($install.ExitCode) {throw "Installer failed: $($install.ExitCode)"}
+              $exe=Join-Path $destination YOHO.exe
+          }
+          & ./scripts/check_windows_transcription.ps1 -Application $exe -Audio $wav -Results "build/cpu-$env:FORMAT" -ExpectedDevice cpu @family
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: cpu-${{ matrix.format }}-transcripts
+          path: build/cpu-${{ matrix.format }}

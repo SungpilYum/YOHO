@@ -1,9 +1,9 @@
 # Apple Silicon Mac에 YOHO 설치하기
 
-YOHO 1.0.1은 macOS 14 이상을 사용하는 Apple Silicon(M 시리즈) Mac에서 실행됩니다.
+YOHO 1.0.2은 macOS 14 이상을 사용하는 Apple Silicon(M 시리즈) Mac에서 실행됩니다.
 
 1. [정식판 다운로드](https://github.com/SungpilYum/YOHO/releases/latest)에서 **Assets**를 펼칩니다.
-2. `YOHO-1.0.1-macOS-AppleSilicon`으로 시작하는 `.dmg`와 모든 `.dmgpart`를 같은 폴더에 받습니다. 이름은 그대로 둡니다.
+2. `YOHO-1.0.2-macOS-AppleSilicon`으로 시작하는 `.dmg`와 모든 `.dmgpart`를 같은 폴더에 받습니다. 이름은 그대로 둡니다.
 3. `.dmg`를 더블클릭한 뒤 열린 창에서 YOHO를 **응용 프로그램** 폴더로 드래그합니다.
 4. 복사가 끝나면 디스크 이미지를 추출하고 응용 프로그램에서 YOHO를 엽니다. 처음에는 로컬 모델을 준비하는 데 시간이 걸립니다.
 

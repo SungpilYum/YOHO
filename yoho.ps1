@@ -1,6 +1,6 @@
 param(
     [Parameter(Position=0)][ValidateSet('setup','run','test','verify','build')][string]$Command='run',
-    [ValidateSet('cpu','nvidia')][string]$Backend='cpu',
+    [ValidateSet('cpu','nvidia')][string]$Backend,
     [switch]$Installer,
     [switch]$Expressions,
     [switch]$Smoke
@@ -14,7 +14,8 @@ else {
     if(-not $launcher){throw 'Install Python 3.13 (64-bit) from python.org first.'}
     $python=$launcher.Source;$prefix=@()
 }
-$arguments=@((Join-Path $PSScriptRoot 'bootstrap.py'),$Command,'--backend',$Backend)
+$arguments=@((Join-Path $PSScriptRoot 'bootstrap.py'),$Command)
+if($Backend){$arguments+=@('--backend',$Backend)}
 if($Installer){$arguments+='--installer'}
 if($Expressions){$arguments+='--expressions'}
 if($Smoke){$arguments+='--smoke'}

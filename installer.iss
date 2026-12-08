@@ -1,7 +1,7 @@
 [Setup]
 AppId={{84DFB5BF-82F2-48C2-8B34-53DA91CC402A}
 AppName=YOHO
-AppVersion=1.0.1
+AppVersion=1.0.2
 AppPublisher=YOHO
 DefaultDirName={localappdata}\Programs\YOHO
 DefaultGroupName=YOHO
@@ -10,7 +10,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 OutputDir=dist
-OutputBaseFilename=YOHO-1.0.1-Windows-Setup
+OutputBaseFilename=YOHO-1.0.2-Windows-Setup
 Compression=zip/1
 SolidCompression=no
 #if defined(GPUDistribution) || defined(SplitDistribution)
@@ -26,7 +26,7 @@ Uninstallable=not IsValidationInstall
 
 [Files]
 #ifndef PackageRoot
-  #define PackageRoot "dist\v1.0.1\YOHO"
+  #define PackageRoot "dist\v1.0.2\YOHO"
 #endif
 Source: "{#PackageRoot}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
