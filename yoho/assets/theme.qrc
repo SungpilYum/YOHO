@@ -1,0 +1,6 @@
+<RCC>
+  <qresource prefix="/yoho">
+    <file alias="down.png">down.png</file>
+    <file alias="up.png">up.png</file>
+  </qresource>
+</RCC>
