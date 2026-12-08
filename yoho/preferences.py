@@ -35,6 +35,7 @@ class Preferences:
     limit_speakers: bool = False
     developer_mode: bool = False
     general_engine: str | None = None
+    dialogue_font: str = ''
 
     @staticmethod
     def path():
@@ -60,6 +61,8 @@ class Preferences:
                 return cls()
             if type(p.transcript_font_px) is not int or not 12 <= p.transcript_font_px <= 30:
                 p.transcript_font_px = 16
+            if not isinstance(p.dialogue_font, str):
+                p.dialogue_font = ''
             # Old profiles saved 'standard' even if the user never chose a layout.
             if p.layout_density not in ('compact', 'spacious'):
                 p.layout_density = defaults.layout_density

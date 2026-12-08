@@ -353,7 +353,11 @@ class CorrectionDelegate(QStyledItemDelegate):
         background = (self.row_background(self.window.doc.segments[row], playing=row == self.window._playing_row).name()
                       if row is not None else self.row_surface())
         padding = self.window.transcript_row_padding()
-        editor.setStyleSheet(f'font-size:{self.window.transcript_font_size(col)}px;color:{color};padding:{padding}px 11px;border:1px solid #247C73;border-radius:3px;background:{background};')
+        family_style = ''
+        if col == 3 and self.window.preferences.dialogue_font:
+            family = self.window.preferences.dialogue_font.replace('\\', '\\\\').replace('"', '\\"')
+            family_style = f'font-family:"{family}";'
+        editor.setStyleSheet(f'{family_style}font-size:{self.window.transcript_font_size(col)}px;color:{color};padding:{padding}px 11px;border:1px solid #247C73;border-radius:3px;background:{background};')
 
     def text_changed(self, editor):
         self.style_text_editor(editor,editor.column)

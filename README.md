@@ -2,7 +2,7 @@
 
 YOHO는 상담 녹음을 내 컴퓨터에서 축어록으로 만드는 무료 앱입니다. 녹음 파일을 열면 대화와 화자를 나눠 적고, 문장을 더블클릭하면 그 부분을 다시 들으며 고칠 수 있습니다. 전사와 저장은 로컬에서 이루어지며, 설치 후에는 인터넷 연결 없이 사용할 수 있습니다.
 
-**[첫 정식판 1.0.0 다운로드](https://github.com/SungpilYum/YOHO/releases/tag/v1.0.0)**
+**[정식판 다운로드](https://github.com/SungpilYum/YOHO/releases/latest)**
 
 ## 내 컴퓨터에 설치하기
 
@@ -10,9 +10,9 @@ YOHO는 상담 녹음을 내 컴퓨터에서 축어록으로 만드는 무료 �
 
 | 컴퓨터 | 받을 파일 | 설치 방법 |
 | --- | --- | --- |
-| Windows 64비트 · CPU | `YOHO-1.0.0-Windows-Setup`으로 시작하는 파일 전체 | `.exe`와 모든 `.bin`을 같은 폴더에 놓고 `.exe`를 실행합니다. |
-| Windows 64비트 · NVIDIA GPU | `YOHO-1.0.0-Windows-GPU-Setup`으로 시작하는 파일 전체 | 같은 이름의 `.exe`와 모든 `.bin`을 한 폴더에 놓고 `.exe`를 실행합니다. |
-| Mac · Apple Silicon M 시리즈 | `YOHO-1.0.0-macOS-AppleSilicon`으로 시작하는 파일 전체 | `.dmg`와 모든 `.dmgpart`를 한 폴더에 놓고 `.dmg`를 연 뒤 YOHO를 응용 프로그램으로 옮깁니다. |
+| Windows 64비트 · CPU | `YOHO-1.0.1-Windows-Setup`으로 시작하는 파일 전체 | `.exe`와 모든 `.bin`을 같은 폴더에 놓고 `.exe`를 실행합니다. |
+| Windows 64비트 · NVIDIA GPU | `YOHO-1.0.1-Windows-GPU-Setup`으로 시작하는 파일 전체 | 같은 이름의 `.exe`와 모든 `.bin`을 한 폴더에 놓고 `.exe`를 실행합니다. |
+| Mac · Apple Silicon M 시리즈 | `YOHO-1.0.1-macOS-AppleSilicon`으로 시작하는 파일 전체 | `.dmg`와 모든 `.dmgpart`를 한 폴더에 놓고 `.dmg`를 연 뒤 YOHO를 응용 프로그램으로 옮깁니다. |
 
 NVIDIA용은 Turing 세대 이상과 호환 드라이버가 있는 PC에 적합합니다. 내장 그래픽만 있는 Windows 노트북은 CPU용을 선택하세요. Mac은 macOS 14 이상에서 사용할 수 있습니다. [Windows 설치 안내](docs/INSTALL-WINDOWS.md) · [Mac 최초 실행 안내](docs/INSTALL-MACOS.md)
 

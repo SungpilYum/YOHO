@@ -17,7 +17,7 @@ from .workbench_actions import LibraryActions
 from .workbench_management import ClientCatalog, LibraryStore
 from .workbench_navigation import EditableTitle, ROLE, ThemeSwitch, TrashTarget, WorkTree
 from .workbench_theme import (FONT_FAMILY, PALETTES, STYLES, ControlArt, SpeakerStepper,
-                              brand_logo, icon, register_fonts, spinning_icon, workbench_palette)
+                              brand_logo, dialogue_fonts, icon, register_fonts, spinning_icon, workbench_palette)
 from .app import AUDIO_EXTENSIONS, MainWindow, supported_file
 from .correction import TranscriptFrame
 from .dialogs import SettingsDialog
@@ -1393,6 +1393,22 @@ class Workbench(QMainWindow, LibraryActions):
         self.density_selector.setCurrentIndex(self.density_selector.findData(self.preferences.layout_density))
         self.density_selector.currentIndexChanged.connect(self.change_layout_density)
         form.addRow('화면 배치', self.density_selector)
+        self.dialogue_font_selector = QComboBox()
+        featured, installed = dialogue_fonts()
+        for name, family in featured:
+            self.dialogue_font_selector.addItem(name, family)
+        if installed:
+            self.dialogue_font_selector.insertSeparator(self.dialogue_font_selector.count())
+        for family in installed:
+            self.dialogue_font_selector.addItem(family, family)
+        selected = self.dialogue_font_selector.findData(self.preferences.dialogue_font)
+        if selected < 0:
+            self.preferences.dialogue_font = ''
+        self.dialogue_font_selector.setCurrentIndex(max(0, selected))
+        self.dialogue_font_selector.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.dialogue_font_selector.setMinimumContentsLength(16)
+        self.dialogue_font_selector.currentIndexChanged.connect(self.change_dialogue_font)
+        form.addRow("대화 글꼴", self.dialogue_font_selector)
         form.addRow("축어록 글자 크기", self.font_control)
         body.addLayout(form)
         layout.addWidget(card)
@@ -1674,6 +1690,14 @@ class Workbench(QMainWindow, LibraryActions):
         elif not self.spin_timer.isActive():
             self.spin_timer.start()
         self.to_running.setVisible(running is not None and (self.page != "editor" or self.active is not running))
+
+    def change_dialogue_font(self, index):
+        self.preferences.dialogue_font = self.dialogue_font_selector.itemData(index) or ''
+        for pane in self.panes():
+            if pane.doc is not None:
+                pane.resize_transcript_rows()
+                pane.table.viewport().update()
+        self.preferences.save()
 
     def change_font_size(self, size):
         self.preferences.transcript_font_px = size

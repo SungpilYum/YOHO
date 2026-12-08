@@ -201,6 +201,8 @@ class TranscriptDelegate(CorrectionDelegate):
 
     def initStyleOption(self, option, index):
         super().initStyleOption(option,index)
+        if index.column() == 3 and self.window.preferences.dialogue_font:
+            option.font.setFamily(self.window.preferences.dialogue_font)
         option.font.setPixelSize(self.window.transcript_font_size(index.column()))
         option.fontMetrics=QFontMetrics(option.font)
         segment = self.window.doc.segments[index.row()]

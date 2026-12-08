@@ -40,6 +40,44 @@ def activate(app, widget, item):
     QTest.keyClick(widget, Qt.Key.Key_Return)
     app.processEvents()
 
+
+def test_dialogue_font_only_changes_dialogue_and_survives_settings(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QStyleOptionViewItem
+    from yoho.dialogs import SettingsDialog
+
+    monkeypatch.setattr(PreviewPreferences, 'path', staticmethod(lambda: tmp_path / 'prefs.json'))
+    app, preview = make_preview(tmp_path)
+    try:
+        sample = next(path for path, meta in preview.all_works() if meta.get('preview_session') == 3)
+        assert preview.open_saved(sample)
+        pane = preview.active
+        wait(app, lambda: pane.doc is not None and pane.doc.segments)
+        delegate = pane.table.itemDelegate()
+        def family_at(column):
+            opt = QStyleOptionViewItem()
+            opt.initFrom(pane.table)
+            delegate.initStyleOption(opt, pane.table.model().index(0, column))
+            return opt.font.family()
+
+        before = [family_at(c) for c in range(5)]
+        selector = preview.dialogue_font_selector
+        choices = [i for i in range(selector.count()) if selector.itemData(i) and selector.itemData(i) != before[3]]
+        if not choices:
+            pytest.skip("A second installed font is required")
+        selector.setCurrentIndex(choices[0])
+        selected = selector.currentData()
+        assert [family_at(c) for c in range(5)] == before[:3] + [selected, before[4]]
+        assert PreviewPreferences.load().dialogue_font == selected
+        assert SettingsDialog(preview.preferences, preview).value().dialogue_font == selected
+        pane.begin_correction(pane.doc.segments[0].id, 3)
+        wait(app, lambda: delegate.editing_cell() == (0, 3))
+        assert delegate.active_editor.font().family() == selected
+        QTest.keyClick(delegate.active_editor, Qt.Key.Key_Escape)
+        selector.setCurrentIndex(0)
+        assert family_at(3) == before[3]
+    finally:
+        preview.close()
+
 def test_editor_title_is_saved_with_the_work(tmp_path, monkeypatch):
     monkeypatch.setattr(PreviewPreferences, 'path', staticmethod(lambda: tmp_path / 'preferences.json'))
     app, preview = make_preview(tmp_path)

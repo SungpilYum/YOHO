@@ -14,6 +14,22 @@ BRAND_DIR = FONT_DIR.with_name("branding")
 
 
 @lru_cache(maxsize=1)
+def dialogue_fonts():
+    register_fonts()
+    installed = QFontDatabase.families()
+    choices = [("나눔스퀘어라운드", "")]
+    for label, candidates in (
+        ("바탕체", ("BatangChe", "바탕체", "Batang", "AppleMyungjo", "AppleMyungjo Regular", "Noto Serif CJK KR")),
+        ("시스템 고딕", ("Malgun Gothic", "맑은 고딕", "Apple SD Gothic Neo", "Noto Sans CJK KR")),
+    ):
+        family = next((name for name in candidates if name in installed), None)
+        if family:
+            choices.append((label, family))
+    featured = {family for _, family in choices} | {FONT_FAMILY}
+    return choices, [family for family in installed if family not in featured and not family.startswith("@")]
+
+
+@lru_cache(maxsize=1)
 def register_fonts():
     results = [
         QFontDatabase.addApplicationFont(str(FONT_DIR / f"NanumSquareRoundOTF{weight}.otf"))
