@@ -15,13 +15,18 @@
 .editor figcaption a { white-space: nowrap; }
 .release-info { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 12px; margin: 0 0 16px; color: #43566a; font-size: 14px; }
 .release-info time { white-space: nowrap; }
-.guide-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-.guide-table caption { margin: 1.6em 0 .45em; text-align: left; font-size: 1.15em; font-weight: 650; }
-.guide-table th, .guide-table td { padding: .65em 1em; text-align: left; vertical-align: top; border-bottom: 1px solid var(--rule); }
+#ai-guide { padding-block: 28px; }
+#ai-guide h2 { font-size: clamp(23px, 2.2vw, 29px); line-height: 1.35; text-wrap: balance; }
+.guide-table { width: 100%; max-width: 48rem; margin-top: 12px; border-collapse: collapse; table-layout: fixed; font-size: 15px; line-height: 1.55; }
+.guide-table th, .guide-table td { padding: 7px 12px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--rule); }
 .guide-table thead { background: #edeae1; }
-.guide-table th:first-child { width: clamp(6.8em, 19%, 13em); }
+.guide-table thead th { padding-block: 5px; font-size: 14px; }
+.guide-table th:first-child { width: 10em; }
+@media (min-width: 960px) {
+  #ai-guide { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); align-items: start; gap: 32px; }
+  .guide-table { justify-self: end; margin-top: 0; }
+}
 @media (max-width: 600px) {
-  .guide-table { font-size: 15px; }
-  .guide-table th, .guide-table td { padding: .65em .45em; }
-  .guide-table th:first-child { width: 6em; }
+  .guide-table th, .guide-table td { padding-inline: 7px; }
+  .guide-table th:first-child { width: 5.75rem; }
 }
