@@ -17,7 +17,7 @@ async function showLatestRelease() {
 
   if (release.tag_name !== document.querySelector('#installer-version').textContent) {
     document.querySelector('#new-release').hidden = false;
-    document.querySelector('.actions .button').href = document.querySelector('#latest-release').href;
+    document.querySelector('.actions .button').href = document.querySelector('#new-release a').href;
   }
 }
 
