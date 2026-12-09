@@ -33,14 +33,14 @@ def analyze(doc,count,progress,cancel, *, run_diarization=None):
     scores={}
     for turn in turns:
         for seg in doc.segments:
-            if seg.speaker=='미지정':continue
+            if seg.speaker in ('', '미지정'):continue
             overlap=max(0,min(turn.end,seg.end)-max(turn.start,seg.start))
             if overlap:scores[turn.speaker,seg.speaker]=scores.get((turn.speaker,seg.speaker),0)+overlap*(4 if seg.speaker_edited else 1)
     mapping={};used=set()
     for (new,old),score in sorted(scores.items(),key=lambda x:x[1],reverse=True):
         if new not in mapping and old not in used:mapping[new]=old;used.add(old)
     from .diarization import speaker_label
-    reserved=set(doc.speaker_names)|{s.speaker for s in doc.segments if s.speaker!='미지정'}
+    reserved=set(doc.speaker_names)|{s.speaker for s in doc.segments if s.speaker not in ('', '미지정')}
     for new in dict.fromkeys(t.speaker for t in turns):
         if new not in mapping:
             label=new;i=0
@@ -53,7 +53,7 @@ def analyze(doc,count,progress,cancel, *, run_diarization=None):
     raw=result.resume_data.get('raw_speakers',{});windows=result.resume_data.get('windows',[])
     from .moss import link_group_speakers
     original_speakers={s.id:s.speaker for s in result.segments}
-    eligible={s.id for s in result.segments if not s.revision_unmatched and any(s.start<b and s.end>a for a,b in ranges)}
+    eligible={s.id for s in result.segments if s.speaker and not s.revision_unmatched and any(s.start<b and s.end>a for a,b in ranges)}
     proposed={}
     for a,b in windows:
         group=[(s,raw[s.id]) for s in result.segments if s.id in eligible and s.id in raw and a<=s.start<b]
@@ -66,7 +66,7 @@ def analyze(doc,count,progress,cancel, *, run_diarization=None):
         merge_speaker(seg,label)
     result.resume_data.update(turns=[asdict(t) for t in turns],turns_complete_audio=(len(ranges)==1 and ranges[0][0]==0 and end>=len(original)),
         turns_scope_end=end/16000,speaker_update_ranges=ranges,speaker_update_count=count)
-    result.detected_speakers=len({s.speaker for s in result.segments if s.speaker!='미지정'})
+    result.detected_speakers=len({s.speaker for s in result.segments if s.speaker not in ('', '미지정')})
     check_cancel(cancel);return result
 
 

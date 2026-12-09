@@ -7,7 +7,7 @@ import tempfile
 import time
 import csv
 import io
-from uuid import uuid4
+from uuid import uuid4, uuid5, NAMESPACE_URL
 from .text_format import format_fillers
 
 
@@ -94,6 +94,34 @@ class Segment:
         return [' '.join(filter(None, [text, note]))] if text or note else []
 
 
+def insert_silence_rows(doc):
+    """Cover interior playback gaps once, leaving editorial deletions intact on reopen."""
+    if doc.resume_data.get('silence_rows_added'):
+        return
+    previous_end = None
+    before = {}
+    for row in sorted(doc.segments, key=lambda r: r.start):
+        if row.end <= row.start:
+            continue
+        if previous_end is not None:
+            if row.start - previous_end >= 2 - 1e-9:
+                # Round the displayed duration at the source audio's 16 kHz precision.
+                samples = round(row.start * 16000) - round(previous_end * 16000)
+                seconds = (samples + 8000) // 16000
+                key = f"{doc.resume_data.get('signature', {}).get('audio_sha256')}/silence/{previous_end}/{row.start}"
+                before[row.id] = Segment(previous_end, row.start, f'(침묵 {seconds}초)', '',
+                                         id=uuid5(NAMESPACE_URL, key).hex)
+        previous_end = max(previous_end or 0, row.end)
+    if before:
+        ordered = []
+        for row in doc.segments:
+            if row.id in before:
+                ordered.append(before[row.id])
+            ordered.append(row)
+        doc.segments = ordered
+    doc.resume_data['silence_rows_added'] = True
+
+
 @dataclass
 class Transcript:
     audio_path: str
@@ -159,7 +187,12 @@ class Transcript:
                 if field in metadata:
                     row[field] = metadata[field]
         data["segments"] = [Segment(**row) for row in data["segments"]]
-        return cls(**data)
+        doc = cls(**data)
+        state = doc.resume_data
+        if (state.get("complete") and state.get("signature", {}).get("engine")
+                and not state.get("empty_windows") and not state.get("format_windows")):
+            insert_silence_rows(doc)
+        return doc
 
     def save(self, path: Path):
         data = self.to_data()
@@ -202,7 +235,7 @@ class Transcript:
     def export_srt(self, path: Path, include_speakers=True, filler_parentheses=False):
         lines = []
         for i, s in enumerate(self.segments, 1):
-            text = (f"{self.speaker_name(s.speaker)}: " if include_speakers else "") + format_fillers(s.text, filler_parentheses, s.text_edited)
+            text = (f"{self.speaker_name(s.speaker)}: " if include_speakers and s.speaker else "") + format_fillers(s.text, filler_parentheses, s.text_edited)
             lines.append(f"{i}\n{timestamp(s.start).replace('.', ',')} --> {timestamp(s.end).replace('.', ',')}\n{text}\n")
         atomic_write(path, "\n".join(lines), encoding="utf-8-sig")
 
@@ -238,13 +271,14 @@ class Transcript:
             speaker = group[0].speaker
             counts[speaker] = counts.get(speaker, 0) + 1
             label = self.speaker_name(speaker)
-            if number_speakers:
+            if number_speakers and speaker:
                 label += str(counts[speaker])
             pieces = []
             for segment in group:
                 pieces.extend(segment.counseling_pieces(filler_parentheses))
             time = f"[{timestamp(min(s.start for s in group))} – {timestamp(max(s.end for s in group))}] " if include_timestamps else ""
-            lines.append(f"{time}{label}: {' '.join(pieces)}")
+            prefix = f"{label}: " if label else ""
+            lines.append(f"{time}{prefix}{' '.join(pieces)}")
         return "\n\n".join(lines) + ("\n" if lines else "")
 
     def export_csv(self, path: Path, filler_parentheses=False):

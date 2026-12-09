@@ -7,8 +7,8 @@ on:
         description: Tagged draft release to verify
         required: true
       package_sha256:
-        description: SHA-256 of the unsigned Store candidate in the tagged draft release
-        required: true
+        description: Also verify the Store candidate when its SHA-256 is supplied
+        required: false
 permissions:
   contents: read
 jobs:
@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        format: [msix, setup]
+        format: ${{ fromJSON(inputs.package_sha256 != '' && '["msix","setup"]' || '["setup"]') }}
     runs-on: windows-2025
     timeout-minutes: 65
     env:
@@ -36,7 +36,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          if ($env:TAG -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -or $env:PACKAGE_SHA256 -notmatch '^[a-fA-F0-9]{64}$') {throw 'Invalid release inputs'}
+          if ($env:TAG -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -or ($env:FORMAT -eq 'msix' -and $env:PACKAGE_SHA256 -notmatch '^[a-fA-F0-9]{64}$')) {throw 'Invalid release inputs'}
           $assets=(gh release view $env:TAG --json assets | ConvertFrom-Json).assets
           if ($LASTEXITCODE) {throw 'Release lookup failed'}
           $dir=New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'unified')

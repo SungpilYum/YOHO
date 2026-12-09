@@ -171,7 +171,7 @@ class SpeakerNamesDialog(QDialog):
         body = QWidget()
         form = QFormLayout(body)
         self.edits = {}
-        for speaker in dict.fromkeys(s.speaker for s in doc.segments):
+        for speaker in dict.fromkeys(s.speaker for s in doc.segments if s.speaker):
             edit = QLineEdit(doc.speaker_names.get(speaker, ""))
             edit.setPlaceholderText("이름 또는 역할 (예: 상담자)")
             edit.setMaxLength(80)

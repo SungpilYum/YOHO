@@ -1,10 +1,9 @@
 """Verify the speech covered by a MOSS-only window and repair missing stretches."""
 from collections import Counter
-from dataclasses import replace
 import re
 
 from .diarization import speaker_label
-from .progress import length, union
+from .progress import union
 from .review_warnings import TAIL
 from .revisions import update_ai
 
@@ -36,10 +35,11 @@ def uncovered_speech(samples, rows, start, end, ignored=()):
         left = max(left, next_left)
 
 
-def repair_window(doc, samples, parts, start, read_start, end, recording, count, decode, cancel, status, device):
+def repair_window(doc, samples, parts, start, read_start, end, recording, count, decode, cancel, status, device,
+                  *, hints=None):
     from .engine import check_cancel
     from .moss import parse_output
-    from .moss_job import merge_solo_window, solo_evidence, timing_anchor
+    from .moss_job import merge_solo_window
     from .moss_memory import out_of_memory, release_scratch
 
     data = doc.resume_data
@@ -48,8 +48,7 @@ def repair_window(doc, samples, parts, start, read_start, end, recording, count,
     trace = {}
     source_pass = {}
     replacements, rows = merge_solo_window(parts, doc.segments, start, read_start, end, recording, count,
-                                           context, edited, trace=trace)
-    primary_ids = {row.id for row in rows}
+                                           context, edited, trace=trace, hints=hints)
     existing_ids = {row.id for row in doc.segments}
     added = {row.id: row for row in rows}
     entries = []
@@ -66,14 +65,14 @@ def repair_window(doc, samples, parts, start, read_start, end, recording, count,
         left = min(first, left + shift)
         return left, min(last, left + capacity)
 
-    def retry(reason, first, last, previous, *, shift=0):
+    def retry(first, last, previous, *, shift=0):
         check_cancel(cancel)
         left, right = input_bounds(first, last, previous, shift)
         if right <= first + .5:
             return left, first, []
-        status('빠진 대사를 복구 중…' if reason == 'missing_dialogue' else '앞선 대화로 화자를 다시 연결 중…')
+        status('빠진 대사를 복구 중…')
         chunk = samples[round(left * RATE):round(right * RATE)]
-        event = {'reason': reason, 'target_s': [round(first, 3), round(right, 3)],
+        event = {'reason': 'missing_dialogue', 'target_s': [round(first, 3), round(right, 3)],
                  'input_s': [round(left, 3), round(right, 3)]}
         entries.append(event)
         try:
@@ -100,7 +99,7 @@ def repair_window(doc, samples, parts, start, read_start, end, recording, count,
             break
         first, last = gap
         shifted = gap == empty_gap
-        left, right, candidate = retry('missing_dialogue', first, last, previous,
+        left, right, candidate = retry(first, last, previous,
                                        shift=CONTEXT_SHIFT_SECONDS if shifted else 0)
         if right <= first:
             break
@@ -119,36 +118,6 @@ def repair_window(doc, samples, parts, start, read_start, end, recording, count,
     def unlinked(after):
         return sorted((row for row in added.values() if row.speaker == '미지정' and row.end > after),
                       key=lambda row: row.start)
-
-    cursor = start
-    while len(entries) < MAX_REPAIRS:
-        unknown = unlinked(cursor)
-        if len(unknown) < 3 or length((row.start, row.end) for row in unknown) < 12:
-            break
-        previous = current_rows()
-        first = max(cursor, unknown[0].start)
-        anchors = [row for row in previous if confirmed(row)]
-        if not any(row.end <= first + .01 for row in anchors):
-            break
-        left, right, candidate = retry('speaker_link', first, min(end, first + 65), previous)
-        if right <= first or not candidate:
-            break
-        _, _, _, verified = solo_evidence(candidate, anchors, first, left, count)
-        trusted = [replace(row, speaker=verified[row.speaker]) for row in candidate if row.speaker in verified]
-        _, _, _, remap = solo_evidence(parts, trusted, right, left, count)
-        changed = 0
-        for row in unknown:
-            raw = trace.get(row.id)
-            label = remap.get(raw) if row.id in primary_ids else None
-            if not label and left <= row.start < right:
-                label = timing_anchor(row, trusted, right)
-            if label:
-                update_ai(row, 'speaker', label)
-                changed += 1
-        entries[-1]['linked_rows'] = changed
-        if not changed:
-            break
-        cursor = right
 
     # A valid local speaker is still useful when its identity cannot be tied to earlier audio.
     unresolved = {}

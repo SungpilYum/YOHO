@@ -257,3 +257,63 @@ def run(audio, root, report):
         shell.close()
     report.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
     return 0 if result['ok'] else 1
+
+def run_silence_review(project, root, report):
+    """Play saved gaps through the same Enter navigation and multimedia backend as the editor."""
+    from pathlib import Path
+    from .domain import Transcript
+    from .workspace import fingerprint
+    from PySide6.QtMultimedia import QAudioBufferOutput
+
+    class LocalPreferences(Preferences):
+        @staticmethod
+        def path():
+            return root / 'preferences.json'
+
+    app = QApplication([])
+    app.setQuitOnLastWindowClosed(False)
+    shell = Workbench(preferences=LocalPreferences(), workspace_root=root, preview=True)
+    shell.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+    shell.show()
+    result = {'ok': False, 'played': []}
+    try:
+        doc = Transcript.load(project)
+        audio = Path(doc.audio_path)
+        work, _ = shell.store.create(fingerprint(audio), audio, doc)
+        assert shell.open_source(work)
+        pane = shell.active
+        wait(app, lambda: pane.workspace.path is not None and pane.player.duration() > 0 and
+             len(pane.doc.segments) == len(doc.segments))
+        assert pane.player.source().toLocalFile() and Path(pane.player.source().toLocalFile()).samefile(audio)
+        result['saved_project'] = str(work)
+        pane.audio_output.setVolume(0.)
+        tap = QAudioBufferOutput(pane.player)
+        buffers = []
+        tap.audioBufferReceived.connect(lambda buf: buffers.append(buf.frameCount()) if buf.isValid() else None)
+        pane.player.setAudioBufferOutput(tap)
+        delegate = pane.table.itemDelegate()
+        for i, row in enumerate(doc.segments):
+            if row.speaker or i == 0:
+                continue
+            pane.begin_correction(doc.segments[i-1].id, 3)
+            wait(app, lambda: delegate.active_editor is not None and delegate.active_editor.segment_id == doc.segments[i-1].id)
+            buffers.clear()
+            press(delegate.active_editor, Qt.Key.Key_Return)
+            wait(app, lambda: pane._playing_row == i and delegate.active_editor is not None and
+                 delegate.active_editor.segment_id == row.id and buffers and
+                 row.start*1000+40 <= pane.player.position() < row.end*1000)
+            assert pane.segment_end == round(row.end*1000)
+            assert pane.table.item(i, 2).text() == ''
+            result['played'].append([row.start, row.end, row.text, pane.player.position()])
+            press(delegate.active_editor, Qt.Key.Key_Return)
+            wait(app, lambda: pane._playing_row == i+1 and delegate.active_editor is not None and
+                 delegate.active_editor.segment_id == doc.segments[i+1].id)
+            delegate.close_active()
+        assert result['played']
+        result['ok'] = True
+    except Exception:
+        result['error'] = traceback.format_exc()
+    finally:
+        report.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
+        shell.close()
+    return 0 if result['ok'] else 1

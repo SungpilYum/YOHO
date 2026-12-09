@@ -597,7 +597,7 @@ class MainWindow(QMainWindow):
                 retained=deepcopy(current.get(segment_id,old));retained.revision_unmatched=True
                 incoming.segments.append(retained)
         if self._retranscription_edits:incoming.segments.sort(key=lambda s:s.start)
-        if preserve_order:
+        if preserve_order and not incoming.resume_data.get("silence_rows_added"):
             order = {segment_id: index for index, segment_id in enumerate(current)}
             incoming.segments.sort(key=lambda segment: order.get(segment.id, len(order)))
         if incoming.resume_data and self._retranscription_map:
@@ -612,7 +612,7 @@ class MainWindow(QMainWindow):
             incoming.speaker_names.update(self.doc.speaker_names)
             incoming.media_duration = self.doc.media_duration or incoming.media_duration
         if incoming.detected_speakers is not None and any(s.speaker_edited for s in incoming.segments):
-            incoming.detected_speakers = len({s.speaker for s in incoming.segments if s.speaker != "미지정"})
+            incoming.detected_speakers = len({s.speaker for s in incoming.segments if s.speaker not in ('', '미지정')})
         self.doc = incoming
         self.dirty = True
         self.refresh_table()
@@ -653,7 +653,7 @@ class MainWindow(QMainWindow):
             if source=='user':self._text_edits.add(segment_id)
             else:self._text_edits.discard(segment_id)
         if col==2 and self.doc.detected_speakers is not None:
-            self.doc.detected_speakers=len({s.speaker for s in self.doc.segments if s.speaker!='미지정'})
+            self.doc.detected_speakers=len({s.speaker for s in self.doc.segments if s.speaker not in ('', '미지정')})
         self.dirty=True;self.refresh_table();self.workspace.mark(data=True);self.workspace.save_now()
         return True
 
@@ -671,7 +671,7 @@ class MainWindow(QMainWindow):
 
     def correction_speakers(self):
         from .diarization import speaker_label
-        speakers = dict.fromkeys(s.speaker for s in self.doc.segments)
+        speakers = dict.fromkeys(s.speaker for s in self.doc.segments if s.speaker)
         speakers.update(dict.fromkeys(self.doc.speaker_names))
         if self.speaker_mode.currentData() == "fixed":
             speakers.update(dict.fromkeys(speaker_label(i) for i in range(self.speaker_count.value())))
@@ -777,7 +777,7 @@ class MainWindow(QMainWindow):
             else:
                 self._text_edits.discard(segment_id)
         if self.doc.detected_speakers is not None:
-            self.doc.detected_speakers = len({s.speaker for s in self.doc.segments if s.speaker != '미지정'})
+            self.doc.detected_speakers = len({s.speaker for s in self.doc.segments if s.speaker not in ('', '미지정')})
         self.dirty = True
         self.refresh_count()
         self.workspace.mark(data=True)
@@ -824,7 +824,7 @@ class MainWindow(QMainWindow):
         item.setIcon(self._edited_icon)
         item.setToolTip("")
         if self.doc.detected_speakers is not None:
-            self.doc.detected_speakers = len({s.speaker for s in self.doc.segments if s.speaker != "미지정"})
+            self.doc.detected_speakers = len({s.speaker for s in self.doc.segments if s.speaker not in ('', '미지정')})
         viewport = self.table.viewport()
         viewport.update(0, self.table.rowViewportPosition(row), viewport.width(), self.table.rowHeight(row))
         self.refresh_count()
@@ -883,7 +883,7 @@ class MainWindow(QMainWindow):
 
     def finish_speaker_merge(self):
         if self.doc.detected_speakers is not None:
-            self.doc.detected_speakers = len({row.speaker for row in self.doc.segments if row.speaker != '미지정'})
+            self.doc.detected_speakers = len({row.speaker for row in self.doc.segments if row.speaker not in ('', '미지정')})
         self.dirty = True
         self.refresh_table()
         self.table.setFocus()
@@ -988,7 +988,7 @@ class MainWindow(QMainWindow):
         self._text_edits.difference_update(row.id for row in before)
         self._text_edits.update(row.id for row in after if row.text_edited)
         if self.doc.detected_speakers is not None:
-            self.doc.detected_speakers = len({row.speaker for row in rows if row.speaker != '미지정'})
+            self.doc.detected_speakers = len({row.speaker for row in rows if row.speaker not in ('', '미지정')})
         data = self.doc.resume_data
         data['row_revision'] = int(data.get('row_revision', 0)) + 1
         data['row_edit_ranges'] = change.after_ranges if forward else change.before_ranges
@@ -1185,7 +1185,7 @@ class MainWindow(QMainWindow):
         return menu
 
     def choose_row_speaker(self, row):
-        ids = list(dict.fromkeys(segment.speaker for segment in self.doc.segments))
+        ids = list(dict.fromkeys(segment.speaker for segment in self.doc.segments if segment.speaker))
         labels = [f'{key} · {self.doc.speaker_name(key)}' for key in ids]
         chosen, ok = QInputDialog.getItem(self, '화자 변경', '이 구간을 말한 화자', labels, editable=False)
         if ok:
@@ -1372,7 +1372,7 @@ class MainWindow(QMainWindow):
                 merge_speaker(segment,label)
         for key in ('turns','turns_complete_audio','turns_scope_end','speaker_update_ranges','speaker_update_count'):
             if key in result.resume_data:self.doc.resume_data[key]=result.resume_data[key]
-        self.doc.detected_speakers=len({s.speaker for s in self.doc.segments if s.speaker!='미지정'})
+        self.doc.detected_speakers=len({s.speaker for s in self.doc.segments if s.speaker not in ('', '미지정')})
         self.dirty=True;self.refresh_table();self.workspace.mark(data=True);self.workspace.save_now(checkpoint=True)
         self.job_panel.speaker_progress('complete', 100)
         self.status.setText('완료된 음성 범위의 화자를 새로 분석했습니다. 대화와 사용자 수정은 유지했습니다.')
@@ -1749,6 +1749,9 @@ def main(*, light=False):
     if len(sys.argv) == 5 and sys.argv[1] == '--window-frame-smoke':
         from .row_editor_check import run_window_frame
         sys.exit(run_window_frame(*(Path(arg) for arg in sys.argv[2:])))
+    if len(sys.argv) == 5 and sys.argv[1] == '--silence-review-smoke':
+        from .row_editor_check import run_silence_review
+        sys.exit(run_silence_review(*(Path(arg) for arg in sys.argv[2:])))
     if len(sys.argv) == 5 and sys.argv[1] == '--row-editor-smoke':
         from .row_editor_check import run
         sys.exit(run(*(Path(arg) for arg in sys.argv[2:])))

@@ -70,10 +70,11 @@ def test_moss_only_resumes_with_a_full_minute_of_context_and_no_embedding(job_fi
     cancel = Event()
     audio = np.full(240 * 16000, .04, dtype=np.float32)
     monkeypatch.setattr(runtime, 'load_audio', lambda _: audio)
-    monkeypatch.setattr('yoho.moss_job.estimate_window', lambda *_: 180)
+    monkeypatch.setattr('yoho.moss_job.estimate_window', lambda *_: 196)
     monkeypatch.setattr('yoho.speaker_audit.SpeakerAudit', lambda *_a, **_k: pytest.fail('ER started'))
     calls, snapshots = [], []
-    draft_text = '[10][S02]첫 화자 대화가 길게 이어집니다[16][43][S01]다른 화자가 이어서 이야기합니다[50]'
+    draft_text = ('[0][S02]첫 화자 샘플[4][4.45][S01]둘째 화자 샘플[8.45]'
+                  '[18.9][S02]첫 화자 대화가 길게 이어집니다[24.9][51.9][S01]다른 화자가 이어서 이야기합니다[58.9]')
 
     def decode(_model, _tok, _processor, samples, _prompt, _cancel, _limit, draft, *_):
         assert '禁止省略时间戳' in _prompt
@@ -81,8 +82,8 @@ def test_moss_only_resumes_with_a_full_minute_of_context_and_no_embedding(job_fi
         if len(calls) == 1:
             return '[70][S01]첫 화자 대화가 길게 이어집니다[76][103][S02]다른 화자가 이어서 이야기합니다[110]'
         draft(draft_text)
-        return (draft_text + '[64][S02]첫 사람이 다시 말합니다[72]'
-                '[77][S01]둘째 사람도 계속 말합니다[83]')
+        return (draft_text + '[72.9][S02]첫 사람이 다시 말합니다[80.9]'
+                '[85.9][S01]둘째 사람도 계속 말합니다[91.9]')
 
     monkeypatch.setattr('yoho.moss_job.decode_torch', decode)
 
@@ -100,12 +101,14 @@ def test_moss_only_resumes_with_a_full_minute_of_context_and_no_embedding(job_fi
 
     result = transcribe(job_fixture, key=MOSS_ONLY, num_speakers=2, resume=saved,
                         partial=lambda doc: snapshots.append(deepcopy(doc)))
-    assert calls == [120, 180]
+    assert calls == [120, 188.9]
     assert any(doc.resume_data.get('moss_window_progress') == {'index': 1, 'percent': 27} for doc in snapshots)
     assert result.resume_data['completed'] == [0, 1] and 'speaker_audit' not in result.resume_data
-    assert [row.speaker for row in result.segments] == ['A', 'B', 'A', 'B']
-    assert [row.id for row in result.segments[:2]] == saved_rows
-    assert result.segments[1].versions['text']['user'] == '사용자가 수정한 대화'
+    speech = [row for row in result.segments if row.speaker]
+    assert [row.speaker for row in speech] == ['A', 'B', 'A', 'B']
+    assert len(result.segments) - len(speech) == 3
+    assert [row.id for row in speech[:2]] == saved_rows
+    assert speech[1].versions['text']['user'] == '사용자가 수정한 대화'
 
 
 def test_moss_only_requests_timestamps_on_the_first_long_pass(job_fixture, monkeypatch):
@@ -128,6 +131,64 @@ def test_moss_only_requests_timestamps_on_the_first_long_pass(job_fixture, monke
     assert result.resume_data['windows'] == [[0, 360]] and result.resume_data['completed'] == [0]
     assert result.resume_data.get('window_revision', 0) == 0 and result.resume_data['complete']
     assert result.segments[-1].end == 360
+
+
+@pytest.mark.parametrize('body,expected', [('S01', 'B'), ('S02', 'A'), ('S03', '미지정')])
+def test_solo_hints_keep_absent_speakers_out_of_the_body(body, expected):
+    # Only A is present in the overlap. Both established speakers were sampled.
+    existing = [Segment(0, 5, '앞에서 말한 사람', 'B'), Segment(55, 60, '긴 대답입니다', 'A')]
+    parts = [Segment(55, 60, existing[1].text, 'S02'), Segment(65, 68, '새 대답', body)]
+    _, added = merge_solo_window(parts, existing, 60, 50, 80, 'test', None, {},
+                                 hints={'S01': 'B', 'S02': 'A'})
+    assert [(r.speaker, r.text) for r in added] == [(expected, '새 대답')]
+
+
+def test_contradictory_speaker_samples_go_to_final_review():
+    existing = [Segment(0, 5, '앞에서 말한 사람', 'B'), Segment(55, 60, '긴 대답입니다', 'A')]
+    parts = [Segment(55, 60, existing[1].text, 'S02'), Segment(65, 68, '새 대답', 'S01')]
+    _, added = merge_solo_window(parts, existing, 60, 50, 80, 'test', None, {},
+                                 hints={'S01': 'A', 'S02': 'B'})
+    assert added[0].speaker == '미지정'
+
+
+def test_hints_sample_each_confirmed_speaker_and_reject_ambiguous_ids():
+    from yoho.moss_final_speakers import prefix_mapping, window_prefix
+    rows = [Segment(i*6, i*6+4, label, label) for i, label in enumerate(('B', 'A', 'C', '확인 · 1/A', 'D'))]
+    audio = np.arange(30*16000, dtype=np.float32)
+    clip, spans = window_prefix(audio, rows, 24)
+    assert list(spans) == ['A', 'B', 'C']
+    assert clip[0] == audio[6*16000]
+    assert len(clip) == round(13.35*16000)
+    decoded = [Segment(a, b, '예시', raw) for (a,b), raw in zip(spans.values(), ('S02','S01','S03'))]
+    assert prefix_mapping(decoded, spans) == {'S02':'A', 'S01':'B', 'S03':'C'}
+    decoded[2].speaker = 'S01'
+    assert not prefix_mapping(decoded, spans)
+    # Even a speaker who has only said a short "yes" is included every time.
+    _, short = window_prefix(audio, [Segment(0, 4, '질문', 'A'), Segment(5, 5.4, '네', 'B')], 6)
+    assert set(short) == {'A', 'B'}
+    utterances = [Segment(a, b, '말', raw) for (a,b), raw in zip(short.values(), ('S01','S02'))]
+    assert not prefix_mapping(utterances, short)
+
+
+def test_moss_retries_native_audio_when_a_hint_bleeds_into_dialogue(monkeypatch):
+    from yoho.moss_job import transcribe_windows
+    monkeypatch.setattr('yoho.moss_recovery.uncovered_speech', lambda *_: iter(()))
+    rows = [Segment(2, 6, '첫 사람', 'A'), Segment(12, 16, '둘째 사람', 'B')]
+    windows = [[0, 20], [20, 40]]
+    doc = Transcript('recording', rows, resume_data={'signature': {'audio_sha256': 'test'},
+                     'duration': 40, 'completed': [0], 'windows': windows})
+    lengths = []
+    def decode(audio, *_):
+        lengths.append(len(audio) / 16000)
+        if len(lengths) == 1:
+            return '[0][S01]샘플[4][4.5][S02]샘플과 실제 대사가 이어짐[11]'
+        return '[2][S02]첫 사람[6][12][S01]둘째 사람[16][22][S01]원래 대화[26]'
+    result = transcribe_windows(doc, np.ones(40*16000, np.float32), windows, decode, None,
+                                'ko', 2, None, 'hint', '', 'cpu', lambda _: None, lambda _: None,
+                                Event(), lambda _: None, bridge_capacity=60)
+    assert lengths == [48.9, 40.]
+    assert [(r.start,r.end,r.text,r.speaker) for r in result.segments if r.speaker] == [
+        (2,6,'첫 사람','A'), (12,16,'둘째 사람','B'), (22,26,'원래 대화','B')]
 
 
 def test_moss_only_does_not_duplicate_a_turn_split_into_two_rows():
@@ -192,33 +253,17 @@ def test_moss_recovery_backtracks_60_seconds_and_prevents_a_chain_of_unassigned_
     assert [(row.start, row.speaker) for row in rows] == [(240, 'B'), (300, 'A')]
 
 
-def test_moss_speaker_only_recovery_uses_the_replayed_ids_without_overwriting_dialogue(monkeypatch):
+def test_unlinked_window_preserves_dialogue_and_defers_speaker_recovery(monkeypatch):
     from yoho.moss_recovery import repair_window
-
     monkeypatch.setattr('faster_whisper.vad.get_speech_timestamps', lambda *_: [])
-    samples = np.zeros(120 * 16000, dtype=np.float32)
-    doc = Transcript('sample.wav', [Segment(0, 30, '이게 첫 화자의 기준 대사입니다', 'A'),
-                                    Segment(30, 60, '이게 둘째 화자의 기준 대사입니다', 'B')])
-    primary = [Segment(60, 80, '첫 번째 원래 대사', 'S01'),
-               Segment(80, 100, '두 번째 원래 대사', 'S02'),
-               Segment(100, 120, '세 번째 원래 대사', 'S01')]
-
-    def replay(audio):
-        assert len(audio) / 16000 == 120
-        return ('[0][S02]이게 첫 화자의 기준 대사입니다[30]'
-                '[30][S01]이게 둘째 화자의 기준 대사입니다[60]'
-                '[60][S02]재전사에서 달라진 첫 대사[80]'
-                '[80][S01]재전사에서 달라진 둘째 대사[100]'
-                '[100][S02]재전사에서 달라진 셋째 대사[120]')
-
-    _, rows = repair_window(doc, samples, primary, 60, 0, 120, 'recording', None,
-                            replay, Event(), lambda _: None, 'cuda')
-    assert [(row.text, row.speaker) for row in rows] == list(zip((row.text for row in primary), 'ABA'))
-    trace = doc.resume_data['moss_speaker_trace']
-    assert [(trace[row.id]['raw'], trace[row.id]['linked']) for row in rows] == [
-        ('S01', 'A'), ('S02', 'B'), ('S01', 'A')]
-    repair = doc.resume_data['moss_window_log'][0]['retries'][0]
-    assert repair['reason'] == 'speaker_link' and repair['linked_rows'] == 3
+    doc = Transcript('sample.wav', [Segment(0, 30, '앞 대사', 'A'), Segment(30, 60, '다음 대사', 'B')])
+    primary = [Segment(60, 80, '첫 번째 대사', 'S01'), Segment(80, 100, '두 번째 대사', 'S02'),
+               Segment(100, 120, '세 번째 대사', 'S01')]
+    _, rows = repair_window(doc, np.zeros(120*16000, np.float32), primary, 60, 0, 120, 'recording', None,
+                            lambda _: pytest.fail('speaker replay during ASR'), Event(), lambda _: None, 'cuda')
+    assert [row.text for row in rows] == [row.text for row in primary]
+    assert all(row.speaker.startswith('확인 · ') for row in rows)
+    assert doc.resume_data['moss_window_log'][0]['retries'] == []
 
 
 def test_moss_retries_the_same_gap_when_the_first_replay_only_transcribes_context(monkeypatch):
@@ -269,7 +314,7 @@ def test_moss_resume_repairs_a_legacy_checkpoint_tail_before_decoding_the_next_w
     assert result.segments[0].id == saved.id and 'text' not in result.segments[0].review_warnings
 
 
-def test_moss_wide_bridge_repairs_a_propagated_group_and_keeps_user_edits():
+def test_moss_final_batch_verifies_each_line_and_preserves_manual_edits():
     from yoho.moss_job import transcribe_windows
     from yoho.review_warnings import mark_speaker
     from yoho.revisions import edit
@@ -300,23 +345,56 @@ def test_moss_wide_bridge_repairs_a_propagated_group_and_keeps_user_edits():
 
     def decode(audio, *_):
         calls.append(len(audio) / 16000)
-        return ''.join(f'[{r.start - 505}][{raw}]{r.text}[{r.end - 505}]' for r, raw in
-                       zip(rows, ('S02', 'S02', 'S01', 'S01', 'S02', 'S02', 'S02', 'S02')))
+        # Two 4-second anchor clips, five eligible targets and two closing anchors.
+        return ''.join(f'[{.45+4.45*i:.2f}][{raw}]기준 발화[{4.45+4.45*i:.2f}]'
+                       for i, raw in enumerate(('S02','S01','S02','S02','S02','S02','S02','S01','S02')))
 
     def run():
         return transcribe_windows(doc, samples, windows, decode, None, 'ko', 2, None, 'hint', '', 'cuda',
                                   lambda _: None, lambda _: None, Event(), lambda _: None, bridge_capacity=450)
 
     output = run()
-    assert calls == [355]
-    assert output.resume_data['moss_boundary_checks'][0]['linked_rows'] == {first: 2, second: 4}
-    assert [row.speaker for row in rows] == ['A', 'A', 'B', 'B', 'A', 'A', 'A', 'A', 'A', '직접 붙인 화자']
-    assert edited.versions['speaker']['ai'] == 'A'
-    assert all(entry == {'raw': 'S02', 'linked': 'A'} for entry in trace.values())
-    assert [(r.id, r.start, r.end, r.text) for r in rows] == timestamp_snapshot
-    assert all('speaker' not in row.review_warnings for row in rows)
+    assert calls == [40.05]
+    assert len(output.resume_data['moss_final_speakers']['done']) == 5
+    original_rows = [r for r in output.segments if r.speaker]
+    assert [r.speaker for r in original_rows] == ['A', 'A', 'B', 'B', 'A', 'A', 'A', 'A', 'A', '직접 붙인 화자']
+    assert [(r.id, r.start, r.end, r.text) for r in original_rows] == timestamp_snapshot
+    assert trace[original_rows[-2].id]['linked'] == 'A'
     run()
-    assert calls == [355]
+    assert calls == [40.05]
+
+
+def test_final_speaker_batches_resume_without_rechecking_saved_audio(monkeypatch):
+    from yoho import moss_final_speakers as final
+    from yoho.engine import Cancelled
+
+    rows = [Segment(i * 5, i * 5 + 4, '기준 대화', speaker)
+            for i, speaker in enumerate(('A', 'B', 'A', 'B'))]
+    targets = [Segment(22 + 5*i, 26 + 5*i, '검토할 대화', '미지정') for i in range(4)]
+    doc = Transcript('sample.wav', rows + targets)
+    samples = np.zeros(45 * 16000, dtype=np.float32)
+    calls = []
+
+    def classify(_samples, _anchors, group, _decode):
+        calls.append([r.id for r in group])
+        if len(calls) == 1:
+            raise MemoryError()
+        return {r.id: 'B' for r in group}
+
+    monkeypatch.setattr(final, 'classify', classify)
+    monkeypatch.setattr(final, 'release_scratch', lambda _: None)
+    cancel = Event()
+    def stop_after_first_batch(checkpoint):
+        if checkpoint.resume_data['moss_final_speakers']['done']:
+            cancel.set()
+
+    with pytest.raises(Cancelled):
+        final.recover_final(doc, samples, 180, None, cancel, lambda _: None, stop_after_first_batch, 'cuda')
+    assert [r.speaker for r in targets] == ['B', 'B', '미지정', '미지정']
+    saved = Transcript.from_data(doc.to_data())
+    final.recover_final(saved, samples, 180, None, Event(), lambda _: None, lambda _: None, 'cuda')
+    assert calls == [[r.id for r in targets], [r.id for r in targets[:2]], [r.id for r in targets[2:]]]
+    assert saved.resume_data['moss_final_speakers']['done'] == [r.id for r in targets]
 
 
 def test_moss_wide_bridge_keeps_a_group_when_the_replay_merges_confirmed_speakers():

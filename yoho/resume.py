@@ -70,6 +70,8 @@ def checkpoint_position(doc):
 
 
 def remap_speaker_evidence(data, id_map):
+    if final := data.get('moss_final_speakers'):
+        final['done'] = [id_map.get(key, key) for key in final['done']]
     if trace := data.get('moss_speaker_trace'):
         data['moss_speaker_trace'] = {id_map.get(key, key): value for key, value in trace.items()}
     if sources := data.get('full_speaker_sources'):

@@ -306,8 +306,8 @@ class TranscriptDelegate(CorrectionDelegate):
         if has_user:opt.icon=QIcon()
         painter.save()
         painter.fillRect(rect,background)
-        if index.column()==2:
-            pending = self.pending_speaker(segment.id)
+        pending = self.pending_speaker(segment.id) if index.column() == 2 else None
+        if index.column() == 2 and (segment.speaker or pending):
             speaker = pending or str(index.data(SPEAKER_ID_ROLE) or '')
             name = self.window.doc.speaker_names.get(pending, '') if pending else str(index.data(SPEAKER_NAME_ROLE) or '')
             if pending:

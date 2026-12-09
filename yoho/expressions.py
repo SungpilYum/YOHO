@@ -159,7 +159,7 @@ def annotate(doc, status=lambda _: None, progress=lambda _: None, cancel=None, p
     cancel = cancel or Event()
     check_cancel(cancel)
     result = deepcopy(doc)
-    targets = [(i, s) for i, s in enumerate(result.segments) if s.expression_source != "edited"]
+    targets = [(i, s) for i, s in enumerate(result.segments) if s.speaker and s.expression_source != "edited"]
     if not targets:
         result.expression_status = "완료"
         progress(100)

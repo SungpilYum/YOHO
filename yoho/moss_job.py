@@ -207,11 +207,19 @@ def solo_evidence(parts, existing, start, read_start, count):
 
 
 def merge_solo_window(parts, existing, start, read_start, end, recording, count, context, edited_ranges=(),
-                      *, trace=None, owned_end=None):
+                      *, trace=None, owned_end=None, hints=None):
     """Connect overlapping MOSS turns without loading a speaker embedding model."""
     from .revisions import merge
 
-    parts, boundary, matches, mapping = solo_evidence(parts, existing, start, read_start, count)
+    parts, boundary, matches, mapping = solo_evidence(parts, existing, start, read_start, None if hints else count)
+    if hints:
+        # Trust complementary evidence, but leave conflicting IDs for final verification.
+        conflicts = {raw for raw in hints.keys() & mapping.keys() if hints[raw] != mapping[raw]}
+        by_label = {label: raw for raw, label in hints.items()}
+        for raw, label in mapping.items():
+            if label in by_label and by_label[label] != raw:
+                conflicts.update((raw, by_label[label]))
+        mapping = {raw: label for raw, label in (mapping | hints).items() if raw not in conflicts}
     old_groups = [group for group, _ in solo_groups(boundary)]
     grouped = {index for group, indices in solo_groups(parts)
                if any(solo_duplicate(group, old) and mapping.get(group.speaker, old.speaker) == old.speaker for old in boundary)
@@ -373,7 +381,7 @@ def replace_pending_windows(data, index, stop, replacements, audit, *, recover_f
     data['window_revision'] = int(data.get('window_revision', 0)) + 1
 
 
-def replan_pending_windows(data, maximum, *, solo, overlap, audit=None, retry_index=None):
+def replan_pending_windows(data, maximum, *, solo, overlap, audit=None, retry_index=None, prefer_first=True):
     windows = data['windows']
     completed = set(data['completed'])
     format_windows = set(data.get('format_windows', ()))
@@ -393,7 +401,7 @@ def replan_pending_windows(data, maximum, *, solo, overlap, audit=None, retry_in
     for index, stop in reversed(spans):
         start, end = windows[index][0], windows[stop - 1][1]
         relative = plan_windows(end - start, maximum, solo=solo, prior_audio=start > 0,
-                                overlap=overlap, prefer_first=index == retry_index)
+                                overlap=overlap, prefer_first=prefer_first and index == retry_index)
         replacements = [[start + left, start + right] for left, right in relative]
         replacements[0][0], replacements[-1][1] = start, end
         if replacements != windows[index:stop]:
@@ -521,21 +529,17 @@ def transcribe_windows(doc, samples, windows, decode, open_audit, language, coun
     solo = open_audit is None and whole is None
     if solo:
         from .moss_recovery import repair_window
-        from .moss_speaker_recovery import recover_speakers
+        from .moss_final_speakers import prefix_mapping, recover_final, window_prefix
 
         def retry_audio(chunk):
             return decode(chunk, moss.transcription_prompt(language, count, hotwords, complete=True,
                           speaker_policy=speaker_policy, require_timestamps=True),
                           generation_budget(len(chunk) / 16000), DraftOutput(lambda _: None))
 
-        def verify_speakers(through):
-            def replay(chunk):
-                return decode(chunk, moss.transcription_prompt(language, count, hotwords,
-                              speaker_policy=speaker_policy, require_timestamps=True),
-                              generation_budget(len(chunk) / 16000), DraftOutput(lambda _: None))
-
-            if bridge_capacity and recover_speakers(doc, samples, through, bridge_capacity, replay, cancel, status, device):
-                partial(doc)
+        def replay(chunk):
+            return decode(chunk, moss.transcription_prompt(language, count, hotwords,
+                          speaker_policy=speaker_policy, require_timestamps=True),
+                          generation_budget(len(chunk) / 16000), DraftOutput(lambda _: None))
 
         # Older checkpoints could mark a window complete even with a missing tail.
         completed = data['completed']
@@ -557,9 +561,8 @@ def transcribe_windows(doc, samples, windows, decode, open_audit, language, coun
                     mark_text_language(row, language)
                 doc.segments.extend(repaired)
                 partial(doc)
-        if completed:
-            verify_speakers(windows[max(completed)][1])
     audit = open_audit() if open_audit and len(windows) > 1 else None
+    unhinted_retry = None
     while index < len(windows):
         check_cancel(cancel)
         if index in data['completed']:
@@ -572,21 +575,40 @@ def transcribe_windows(doc, samples, windows, decode, open_audit, language, coun
         status('시간표시가 빠진 구간을 다시 전사 중…' if recovering else '대사와 화자를 함께 처리 중…')
         read_start = max(0., start - overlap_length(end - start, solo=solo)) if index and whole is None else start
         chunk = samples[round(read_start * 16000):round(end * 16000)]
+        silent = chunk.size == 0 or float(np.max(np.abs(chunk[::8]))) <= 1e-6
+        prefix, spans = None, {}
+        if solo and start > 0 and not silent and unhinted_retry != (start, end):
+            prefix, spans = window_prefix(samples, doc.segments, start)
+        offset = len(prefix) / 16000 if prefix is not None else 0.
+        if offset and bridge_capacity and offset + len(chunk) / 16000 > bridge_capacity + .0001:
+            available = int(bridge_capacity - offset)
+            if available >= MIN_WINDOW_SECONDS:
+                replan_pending_windows(data, available, solo=True, overlap=True, retry_index=index, prefer_first=False)
+                partial(doc)
+                continue
+            # Keep native overlap and final review when the references alone exhaust the budget.
+            prefix, spans, offset = None, {}, 0.
+        model_audio = np.concatenate((prefix, chunk)) if offset else chunk
+        prefix_labels = list(spans)
+        last_reference_end = max((end_s for _, end_s in spans.values()), default=0.)
+        hints = {}
         if len(windows) > 1:
             data['moss_window_progress'] = {'index': index, 'percent': 0}
 
-        def parse(raw):
-            parts = moss.parse_output(raw, len(chunk) / 16000)
-            for row in parts:
-                row.start += read_start
-                row.end += read_start
+        def recording_rows(decoded):
+            parts = []
+            for row in decoded:
+                if row.end <= offset or row.start < last_reference_end:
+                    continue
+                parts.append(replace(row, start=read_start + max(0., row.start - offset),
+                                     end=read_start + (row.end - offset)))
             return parts
 
         def save_draft(raw):
             nonlocal saved_draft
             if (audit and audit.poll()) or (whole and whole.poll()):
                 partial(doc)
-            parts = parse(raw)
+            parts = recording_rows(moss.parse_output(raw, len(model_audio) / 16000))
             if not parts:
                 return
             state = data.get('moss_window_progress')
@@ -609,11 +631,10 @@ def transcribe_windows(doc, samples, windows, decode, open_audit, language, coun
             elif state is not None:
                 partial(doc)
 
-        limit = generation_budget(len(chunk) / 16000)
+        limit = generation_budget(len(model_audio) / 16000)
         if limit < 512:
             raise WindowOutputError('MOSS 결과를 생성할 문맥 공간이 부족합니다.')
         draft = DraftOutput(save_draft)
-        silent = chunk.size == 0 or float(np.max(np.abs(chunk[::8]))) <= 1e-6
         incomplete_tail = False
         needs_split = None
         if silent:
@@ -623,27 +644,41 @@ def transcribe_windows(doc, samples, windows, decode, open_audit, language, coun
         else:
             try:
                 def recognize(require_format):
-                    return decode(chunk, moss.transcription_prompt(
+                    raw = decode(model_audio, moss.transcription_prompt(
                         language, count, hotwords, complete=require_format, speaker_policy=speaker_policy,
                         require_timestamps=solo or (require_format and end - start <= FORMAT_RECOVERY_SECONDS)),
                         limit, draft)
+                    decoded = moss.parse_output(raw, len(model_audio) / 16000)
+                    return raw, decoded, recording_rows(decoded)
 
-                raw = recognize(recovering)
-                parts = parse(raw)
-                if not parts and not recovering and end - start <= MAX_FORMAT_RETRY_SECONDS:
+                raw, decoded, parts = recognize(recovering)
+                if spans and (not parts or any(row.start < last_reference_end and
+                                               row.end > offset for row in decoded)):
+                    # Model merged the splice or only transcribed references. Recover the native audio.
+                    model_audio, offset, last_reference_end, spans = chunk, 0., 0., {}
+                    limit = generation_budget(len(chunk) / 16000)
+                    raw, decoded, parts = recognize(True)
+                elif not parts and not recovering and end - start <= MAX_FORMAT_RETRY_SECONDS:
                     status('시간표시가 빠진 구간을 다시 전사 중…')
                     if state := data.get('moss_window_progress'):
                         state['percent'] = 0
                         partial(doc)
-                    raw = recognize(True)
-                    parts = parse(raw)
+                    raw, decoded, parts = recognize(True)
+                if spans:
+                    hints = prefix_mapping(decoded, spans)
                 if not parts:
                     needs_split = 'format'
                 last_end = max((row.end - read_start for row in parts), default=0.)
                 incomplete_tail = bool(parts) and (getattr(raw, 'truncated', False) or audible_tail(chunk, last_end))
             except (MemoryError, RuntimeError) as error:
-                if not out_of_memory(error) or end - read_start <= MIN_WINDOW_SECONDS:
+                if not out_of_memory(error):
                     raise
+                if end - read_start <= MIN_WINDOW_SECONDS:
+                    if not offset:
+                        raise
+                    unhinted_retry = (start, end)
+                    release_scratch(device)
+                    continue
                 needs_split = 'memory'
         if needs_split:
             if needs_split == 'format' and end - start < 2 * MIN_WINDOW_SECONDS:
@@ -688,7 +723,10 @@ def transcribe_windows(doc, samples, windows, decode, open_audit, language, coun
             rows = whole.add(parts, start, recording)
         elif solo:
             replacements, rows = repair_window(doc, samples, parts, start, read_start, end, recording,
-                                               fixed, retry_audio, cancel, status, device)
+                                               fixed, retry_audio, cancel, status, device, hints=hints)
+            if prefix is not None:
+                data['moss_window_log'][-1]['speaker_hints'] = {
+                    'seconds': len(prefix) / 16000, 'speakers': list(prefix_labels), 'recognized': hints}
         else:
             rows = merge_window(parts, doc.segments, start, recording, index, fixed, defer_unknown=True,
                                 raw_ids=raw_ids, strong=strong)
@@ -713,13 +751,16 @@ def transcribe_windows(doc, samples, windows, decode, open_audit, language, coun
         doc.detected_speakers = len({row.speaker for row in doc.segments if re.fullmatch('[A-Z]+', row.speaker)})
         status('완료한 구간을 저장 중…')
         partial(doc)
-        if solo:
-            verify_speakers(end)
         if audit:
             audit.poll()
         saved_draft = None
         progress(min(99, round(length(windows[number] for number in data['completed']) * 100 / duration)))
         index += 1
+    if solo:
+        if bridge_capacity:
+            recover_final(doc, samples, bridge_capacity, replay, cancel, status, partial, device)
+        from .domain import insert_silence_rows
+        insert_silence_rows(doc)
     doc.segments.sort(key=lambda row: row.start)
     if audit:
         audit.finish(status, partial)

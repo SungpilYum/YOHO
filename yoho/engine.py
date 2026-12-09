@@ -65,6 +65,8 @@ def transcribe_session(audio, expressions=False, status=lambda _: None, progress
     cancel = cancel or Event()
     doc = transcribe(audio, status=status, progress=lambda p: progress(round(p * .65) if expressions else p),
                      cancel=cancel, partial=partial, **kwargs)
+    from .domain import insert_silence_rows
+    insert_silence_rows(doc)
     doc.processing_state = "expressions" if expressions and doc.segments else "complete"
     partial(doc)
     if expressions and doc.segments:
