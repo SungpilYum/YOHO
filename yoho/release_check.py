@@ -1,5 +1,6 @@
 """Actual MOSS subprocess kill + resume with a GUI correction preserved; no packaging."""
 import os
+import re
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 from pathlib import Path
 import json,time
@@ -104,7 +105,11 @@ def exercise(audio, report):
     QTest.keyClick(active_editor, Qt.Key.Key_Escape)
     wait(app, lambda: w.worker is None, timeout=240)
     assert not errors and w.doc.resume_data['complete'] and w.resume_strip.isHidden()
-    assert {segment.speaker for segment in w.doc.segments} <= {'A', 'B', '미지정'}
+    for segment in w.doc.segments:
+        if re.fullmatch(r'\(침묵 \d+초\)', segment.text):
+            assert segment.speaker == '' and segment.end - segment.start >= 2 - 1e-9, segment
+        else:
+            assert segment.speaker in {'A', 'B', '미지정'}, segment
     audit = w.doc.resume_data['speaker_audit']['report']
     assert audit['available'] and not audit['failed'] and audit['samples'] > 0
     assert not phases

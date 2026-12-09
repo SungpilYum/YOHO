@@ -11,7 +11,7 @@ YOHO는 상담 녹음을 내 컴퓨터에서 축어록으로 만드는 무료 �
 | 컴퓨터 | 받을 파일 | 설치 방법 |
 | --- | --- | --- |
 | Windows 64비트 · NVIDIA GPU 자동 지원 | 이름에 `-Windows-Setup`이 있는 파일 전체 | `.exe`와 모든 `.bin`을 같은 폴더에 놓고 `.exe`를 실행합니다. |
-| Mac · Apple Silicon M 시리즈 | `YOHO-1.0.3-macOS-AppleSilicon`으로 시작하는 파일 전체 | `.dmg`와 모든 `.dmgpart`를 한 폴더에 놓고 `.dmg`를 연 뒤 YOHO를 응용 프로그램으로 옮깁니다. |
+| Mac · Apple Silicon M 시리즈 | `YOHO-1.0.4-macOS-AppleSilicon`으로 시작하는 파일 전체 | `.dmg`와 모든 `.dmgpart`를 한 폴더에 놓고 `.dmg`를 연 뒤 YOHO를 응용 프로그램으로 옮깁니다. |
 
 Windows에서는 호환되는 NVIDIA GPU를 자동으로 사용하고, 그 외에는 CPU로 전사합니다. Mac은 macOS 14 이상에서 사용할 수 있습니다. [Windows 설치 안내](docs/INSTALL-WINDOWS.md) · [Mac 최초 실행 안내](docs/INSTALL-MACOS.md)
 
