@@ -13,3 +13,5 @@
 .editor-image img { display: block; }
 .editor figcaption { margin-top: .65em; }
 .editor figcaption a { white-space: nowrap; }
+.release-info { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 12px; margin: 0 0 16px; color: #43566a; font-size: 14px; }
+.release-info time { white-space: nowrap; }
