@@ -21,6 +21,7 @@
       <a class="source" href="https://github.com/SungpilYum/YOHO">소스 코드 보기 <span aria-hidden="true">↗</span></a>
     </div>
     <p class="note">무료 오픈소스 · Windows와 Apple Silicon Mac 지원</p>
+    <a class="source" href="#ai-guide">상담 녹음을 AI로 받아쓰기 전 확인할 점</a>
   </div>
   <figure class="editor">
     <div class="editor-heading"><h2>축어록 편집 화면</h2><small>가상 대화 예시</small></div>
@@ -31,6 +32,34 @@
   </figure>
 </section>
 <section id="use"><h2>첫 축어록 만들기</h2><ol class="steps"><li><strong>녹음 열기</strong><p>설치한 YOHO 홈에 MP3, WAV, M4A 같은 녹음 파일을 끌어놓습니다. 설치 후 전사와 저장은 인터넷 연결 없이 내 컴퓨터에서 진행됩니다.</p></li><li><strong>초안 만들기</strong><p>‘화자 구분 우선’ 또는 ‘빠른 초안’을 고르고 전사를 시작합니다. 1:1 상담은 예상 화자 수를 기본값인 2명으로 두세요.</p></li><li><strong>들으며 교정하기</strong><p>대화를 더블클릭해 원음을 듣고 고칩니다. Enter로 다음 줄을 듣습니다. 대화 사이에 2초 이상 비는 구간도 (침묵 N초) 행에서 들을 수 있습니다. 마치면 ‘내보내기’에서 상담 축어록 TXT를 선택하세요.</p></li></ol>
+</section>
+<section id="ai-guide" aria-labelledby="ai-guide-title">
+  <h2 id="ai-guide-title">상담 녹음을 AI로 받아쓰기 전에</h2>
+  <table class="guide-table">
+    <caption>상담사가 먼저 확인할 사항</caption>
+    <thead><tr><th scope="col">항목</th><th scope="col">확인할 질문</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">기관과 수퍼바이저</th><td>AI로 만든 초안을 교정해 제출해도 되나요? AI 사용 사실을 밝혀야 하는지, 어떤 축어록 양식을 쓰는지도 확인하세요.</td></tr>
+      <tr><th scope="row">내담자 동의</th><td>녹음 목적, AI가 음성을 처리하는 곳, 축어록을 볼 사람, 보관 기간을 내담자에게 설명하고 동의를 확인했나요?</td></tr>
+      <tr><th scope="row">외부 전송과 학습</th><td>녹음과 대화 내용이 어디로 전송되고 저장되나요? 서비스 제공자가 자료를 AI 학습에 사용하는지도 살펴보세요.</td></tr>
+      <tr><th scope="row">원음 대조</th><td>누가 말했는지, 두 사람이 겹쳐 말한 곳에서 빠진 말은 없는지 다시 들을 수 있나요? “안 했어요”의 “안”처럼 한 음절이 뜻을 바꾸기도 합니다.</td></tr>
+      <tr><th scope="row">공유할 사본</th><td>본문과 파일명에 실명·학교·직장처럼 내담자를 알아볼 단서가 남아 있나요? 제출할 사본을 직접 열어 확인하세요.</td></tr>
+      <tr><th scope="row">보관과 삭제</th><td>녹음 원본, 편집용 작업 파일, 제출 사본은 각각 어디에 남나요? 누가 접근하고 언제 삭제할지 정해 두세요.</td></tr>
+    </tbody>
+  </table>
+  <table class="guide-table">
+    <caption>YOHO에서는 어떻게 처리하나요?</caption>
+    <thead><tr><th scope="col">항목</th><th scope="col">YOHO의 동작과 상담사가 할 일</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">기관과 수퍼바이저</th><td>상담 축어록 TXT에 화자별 발화 번호를 붙이고 시간 표시를 선택할 수 있습니다. 제출 전에는 기관이 허용하는 작성 방식과 표기 양식에 맞는지 확인하세요.</td></tr>
+      <tr><th scope="row">내담자 동의</th><td>“녹음을 제 컴퓨터에서 AI로 받아 적고, 제가 다시 들으며 고칩니다”라고 처리 과정을 설명할 수 있습니다. 공유 대상과 보관 기간은 실제 계획에 맞게 안내하고 동의를 확인하세요.</td></tr>
+      <tr><th scope="row">외부 전송과 학습</th><td>설치 파일에 AI 모델이 들어 있습니다. 설치 후에는 인터넷을 끈 상태에서도 전사·화자 구분·편집이 가능합니다. 이 과정에서 YOHO가 녹음이나 축어록을 외부 서버로 보내거나 모델 학습에 사용하지 않습니다.</td></tr>
+      <tr><th scope="row">원음 대조</th><td>대화를 더블클릭해 해당 구간을 듣고, 화자나 문장을 고친 뒤 Enter로 다음 줄을 들으세요. 대화 행 사이에 2초 이상 비면 화자 없는 ‘(침묵 N초)’ 행이 생깁니다. 그 구간도 들어보고 작은 목소리나 한숨이 들리면 직접 고칠 수 있습니다.</td></tr>
+      <tr><th scope="row">공유할 사본</th><td>화자 이름을 ‘상’과 ‘내’로 지정해 내보낼 수 있습니다. 대화 속 실명·장소와 파일명은 별도로 확인하세요. 내보낸 TXT 사본에서 가리면 YOHO 작업 파일에는 원래 대화를 보존할 수 있습니다.</td></tr>
+      <tr><th scope="row">보관과 삭제</th><td>YOHO는 편집 내용을 이 PC에 자동 저장합니다. 작업 파일은 암호화되지 않으므로 접근을 제한할 수 있는 PC와 보관 위치를 사용하세요. 보관 기간이 끝나면 원본 녹음, YOHO 작업 파일, 내보낸 사본과 백업을 각각 정리하세요.</td></tr>
+    </tbody>
+  </table>
+  <p class="note">참고 글 · <a href="https://blog.naver.com/onwork_tools/224503135241">AI 전사 전 확인할 다섯 가지</a> · <a href="https://blog.naver.com/malmoa-kr/224456213566">AI 축어록의 오류와 검수 순서</a></p>
 </section>
 <section id="download"><h2>내 컴퓨터에 설치하기</h2><p id="new-release" hidden><a class="button" href="https://github.com/SungpilYum/YOHO/releases/latest">최신 정식판 받기</a></p><p>아래에서 내 컴퓨터에 맞는 <strong id="installer-version">v1.0.4</strong> 설치 파일을 펼치세요. 모델이 포함되어 있어 설치에 필요한 파일을 모두 같은 폴더에 받아야 합니다.</p>
 <details class="platform"><summary>Windows · NVIDIA GPU 자동 지원 <small>· 파일 5개 · 약 6.1 GB</small></summary><p>64비트 Windows용입니다. 모든 파일을 같은 폴더에 받은 뒤 .exe를 실행하세요.</p><ul><li><a href="https://github.com/SungpilYum/YOHO/releases/download/v1.0.4/YOHO-1.0.4-Windows-Setup.exe">YOHO-1.0.4-Windows-Setup.exe</a></li><li><a href="https://github.com/SungpilYum/YOHO/releases/download/v1.0.4/YOHO-1.0.4-Windows-Setup-1.bin">YOHO-1.0.4-Windows-Setup-1.bin</a></li><li><a href="https://github.com/SungpilYum/YOHO/releases/download/v1.0.4/YOHO-1.0.4-Windows-Setup-2.bin">YOHO-1.0.4-Windows-Setup-2.bin</a></li><li><a href="https://github.com/SungpilYum/YOHO/releases/download/v1.0.4/YOHO-1.0.4-Windows-Setup-3.bin">YOHO-1.0.4-Windows-Setup-3.bin</a></li><li><a href="https://github.com/SungpilYum/YOHO/releases/download/v1.0.4/YOHO-1.0.4-Windows-Setup-4.bin">YOHO-1.0.4-Windows-Setup-4.bin</a></li></ul><a href="https://github.com/SungpilYum/YOHO/blob/v1.0.4/docs/INSTALL-WINDOWS.md">설치 안내 보기</a></details>
